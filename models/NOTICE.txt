@@ -1,0 +1,17 @@
+Model weights in this folder
+============================
+Source: ModelScope damo/cv_unet_skin_retouching_torch
+        https://modelscope.cn/models/damo/cv_unet_skin_retouching_torch
+License: Apache License 2.0 (as listed on the model card)
+Paper:  ABPN: Adaptive Blend Pyramid Network for Real-Time Local Retouching of
+        Ultra High-Resolution Photo, Lei et al., CVPR 2022
+        https://github.com/youngLBW/CRHD-3K
+
+retouch_generator.onnx  <- pytorch_model.pt          (sha256 760d0c0b...)
+local_detection.onnx    <- joint_20210926.pth / detection_net  (sha256 c9e1388b...)
+local_inpainting.onnx   <- joint_20210926.pth / inpainting_net
+
+Converted to ONNX (opset 17) with the network definitions from
+https://github.com/aoguai/skin-retouching-onnxruntime (export_skin_retouching_onnx.py).
+Files are split into .partN chunks (GitHub 100 MB file limit) and joined in the browser.
+Modification: format conversion only; weights unchanged.

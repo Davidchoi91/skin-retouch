@@ -1,0 +1,37 @@
+{
+ "source": "ModelScope damo/cv_unet_skin_retouching_torch (Apache-2.0), exported with aoguai/skin-retouching-onnxruntime definitions, opset 17",
+ "models": {
+  "detection": {
+   "file": "local_detection.onnx",
+   "bytes": 72134070,
+   "sha256": "1472060fb48e4590fbe58a8d1a036703bd151e487826b761ecbd9b9c3f03782a",
+   "parts": [
+    "local_detection.onnx.part0",
+    "local_detection.onnx.part1"
+   ],
+   "from": "joint_20210926.pth"
+  },
+  "inpainting": {
+   "file": "local_inpainting.onnx",
+   "bytes": 144272058,
+   "sha256": "2cbc3e89bcc9b3f361aa8cecde3f7cd9cdb3698bbc11ffb9c14627312a4131b1",
+   "parts": [
+    "local_inpainting.onnx.part0",
+    "local_inpainting.onnx.part1",
+    "local_inpainting.onnx.part2",
+    "local_inpainting.onnx.part3"
+   ],
+   "from": "joint_20210926.pth"
+  },
+  "generator": {
+   "file": "retouch_generator.onnx",
+   "bytes": 53567632,
+   "sha256": "da6cecccd42065e83817142727dfd75e9f6ba4dcb3a29bfc2381486c09c62cd0",
+   "parts": [
+    "retouch_generator.onnx.part0",
+    "retouch_generator.onnx.part1"
+   ],
+   "from": "pytorch_model.pt"
+  }
+ }
+}
