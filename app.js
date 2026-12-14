@@ -1,5 +1,5 @@
-import * as AI from './ai-engine.js?v=8';
-import {findFaces} from './faces.js?v=8';
+import * as AI from './ai-engine.js?v=9';
+import {findFaces} from './faces.js?v=9';
 const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=true;
 const definitions=[
   ['blemish','AI 잡티 제거',60],
@@ -45,22 +45,13 @@ const oval=[10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,3
 const holes=[[33,160,158,133,153,144],[362,385,387,263,373,380],[70,63,105,66,107,55,65,52,53,46],[336,296,334,293,300,276,283,282,295,285],[61,40,37,0,267,270,291,321,314,17,84,91],[98,97,2,326,327,294,278,4,48]];
 function poly(g,face,ids,w,h,x,y){g.beginPath();ids.forEach((id,i)=>{const p=face[id];if(i)g.lineTo(p.x*w-x,p.y*h-y);else g.moveTo(p.x*w-x,p.y*h-y)});g.closePath();g.fill()}
 
-function heal(g,p,w,h){
-  const x=Math.round(p.x*w),y=Math.round(p.y*h),r=Math.max(2,Math.round(p.r*Math.max(w,h))),sx=Math.max(0,x-r*2),sy=Math.max(0,y-r*2),sw=Math.min(w-sx,r*4+1),sh=Math.min(h-sy,r*4+1);
-  if(sw<2||sh<2)return;
-  const im=g.getImageData(sx,sy,sw,sh),d=im.data;let sum=[0,0,0],n=0;
-  for(let j=0;j<sh;j++)for(let i=0;i<sw;i++){const dist=Math.hypot(sx+i-x,sy+j-y);if(dist>=r*1.1&&dist<=r*1.8){const z=(j*sw+i)*4;for(let k=0;k<3;k++)sum[k]+=d[z+k];n++}}
-  if(!n)return;
-  for(let j=0;j<sh;j++)for(let i=0;i<sw;i++){const dist=Math.hypot(sx+i-x,sy+j-y);if(dist>r)continue;const a=clamp((1-dist/r)*2,0,1)*.93,z=(j*sw+i)*4;for(let k=0;k<3;k++)d[z+k]=d[z+k]*(1-a)+sum[k]/n*a}
-  g.putImageData(im,sx,sy);
-}
 function render(entry,target,max,v,raw=false){
   const im=entry.img,s=Math.min(1,max/Math.max(im.naturalWidth,im.naturalHeight)),w=Math.round(im.naturalWidth*s),h=Math.round(im.naturalHeight*s);
   target.width=w;target.height=h;
   const g=target.getContext('2d',{willReadFrequently:true});g.drawImage(im,0,0,w,h);
   if(!raw){
     if(entry.ai)for(const r of entry.ai)AI.composite(g,r,s,{blemish:v.blemish>0,degree:v.retouch/100});
-    for(const p of entry.points)heal(g,p,w,h);
+    for(const p of entry.manual||[])g.drawImage(p.canvas,p.x*s,p.y*s,p.w*s,p.h*s);
   }
   return s;
 }
@@ -160,13 +151,19 @@ new ResizeObserver(()=>{if(current&&current.img)fit(false)}).observe(stage);
 
 const pointers=new Map();let gesture=null;
 function local(e){const r=stage.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}}
+let spaceHeld=false;
+addEventListener('keydown',e=>{if(e.code==='Space'&&!e.repeat&&manual&&e.target===document.body){spaceHeld=true;e.preventDefault();stage.classList.add('panmode')}});
+addEventListener('keyup',e=>{if(e.code==='Space'){spaceHeld=false;stage.classList.remove('panmode')}});
+stage.addEventListener('contextmenu',e=>{if(manual)e.preventDefault()});
+function toImage(e){const r=cv.getBoundingClientRect();return {x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height,rw:r.width}}
 stage.addEventListener('pointerdown',e=>{
   if(!current||cv.hidden)return;
   stage.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId,local(e));
-  if(pointers.size===1)gesture={start:local(e),moved:false,last:local(e)};
-  else{gesture={pinch:true,moved:true};}
-  stage.classList.add('dragging');
+  const paint=manual&&!original&&pointers.size===1&&e.button===0&&!spaceHeld;
+  if(pointers.size===1)gesture=paint?{paint:true,pts:[toImage(e)],moved:true}:{start:local(e),moved:false,last:local(e)};
+  else{if(gesture&&gesture.paint)clearStroke();gesture={pinch:true,moved:true};}
+  if(gesture.paint)drawStroke();else stage.classList.add('dragging');
 });
 stage.addEventListener('pointermove',e=>{
   if(!pointers.has(e.pointerId))return;
@@ -178,6 +175,8 @@ stage.addEventListener('pointermove',e=>{
     const m0={x:(prev[0].x+prev[1].x)/2,y:(prev[0].y+prev[1].y)/2},m1={x:(pts[0].x+pts[1].x)/2,y:(pts[0].y+pts[1].y)/2};
     view.tx+=m1.x-m0.x;view.ty+=m1.y-m0.y;
     if(d0>0)zoomAt(view.z*d1/d0,m1.x,m1.y);else clampView();
+  }else if(gesture&&gesture.paint){
+    gesture.pts.push(toImage(e));drawStroke();
   }else if(gesture&&!gesture.pinch){
     const p=local(e);
     if(!gesture.moved&&Math.hypot(p.x-gesture.start.x,p.y-gesture.start.y)>5)gesture.moved=true;
@@ -189,13 +188,79 @@ function endPointer(e){
   if(!pointers.has(e.pointerId))return;
   pointers.delete(e.pointerId);
   if(pointers.size===0){
-    if(gesture&&!gesture.moved&&!gesture.pinch&&manual&&!busy&&!original){
-      const rect=cv.getBoundingClientRect();
-      const x=(e.clientX-rect.left)/rect.width,y=(e.clientY-rect.top)/rect.height;
-      if(x>=0&&x<=1&&y>=0&&y<=1){current.points.push({x,y,r:+$('brush').value/Math.max(rect.width,rect.height)});schedule()}
+    if(gesture&&gesture.paint&&current){
+      const n=natural(),k=n.w/gesture.pts[0].rw,r=+$('brush').value*k;
+      queueStroke(current,gesture.pts.map(p=>({x:p.x*n.w,y:p.y*n.h})),r);
     }
     gesture=null;stage.classList.remove('dragging');
   }else if(pointers.size===1){const p=[...pointers.values()][0];gesture={start:p,last:p,moved:true}}
+}
+/* ---------- manual AI brush ---------- */
+// live preview of the stroke, drawn on a layer that follows the photo's zoom/pan
+const strokeLayer=$('strokeLayer');
+function clearStroke(){strokeLayer.hidden=true}
+function drawStroke(){
+  if(!gesture||!gesture.paint)return;
+  const w=1200,h=Math.round(1200*cv.height/cv.width);
+  if(strokeLayer.width!==w||strokeLayer.height!==h){strokeLayer.width=w;strokeLayer.height=h}
+  strokeLayer.style.width=cv.style.width;strokeLayer.style.height=cv.style.height;strokeLayer.style.transform=cv.style.transform;strokeLayer.hidden=false;
+  const g=strokeLayer.getContext('2d');g.clearRect(0,0,w,h);
+  const lw=+$('brush').value*2*w/gesture.pts[0].rw;
+  g.strokeStyle='rgba(255,90,120,.45)';g.fillStyle='rgba(255,90,120,.45)';g.lineWidth=lw;g.lineCap=g.lineJoin='round';
+  g.beginPath();gesture.pts.forEach((p,i)=>i?g.lineTo(p.x*w,p.y*h):g.moveTo(p.x*w,p.y*h));
+  if(gesture.pts.length===1){g.arc(gesture.pts[0].x*w,gesture.pts[0].y*h,lw/2,0,Math.PI*2);g.fill()}else g.stroke();
+}
+let strokeChain=Promise.resolve();
+function queueStroke(entry,pts,r){
+  entry.pending=(entry.pending||0)+1;
+  strokeChain=strokeChain.then(()=>aiStroke(entry,pts,r)).catch(e=>status('AI 복원 오류: '+e.message+' · 이 브러시는 적용되지 않았습니다.')).finally(()=>{entry.pending--;if(entry===current){clearStroke();schedule()}});
+}
+// draw the original photo plus earlier AI brush results for a natural-pixel region
+function drawSource(entry,g,sx,sy,sw,sh,dw,dh){
+  g.clearRect(0,0,dw,dh);g.drawImage(entry.img,sx,sy,sw,sh,0,0,dw,dh);
+  for(const p of entry.manual||[])if(p.x<sx+sw&&p.x+p.w>sx&&p.y<sy+sh&&p.y+p.h>sy)g.drawImage(p.canvas,(p.x-sx)*dw/sw,(p.y-sy)*dh/sh,p.w*dw/sw,p.h*dh/sh);
+}
+async function aiStroke(entry,pts,r){
+  await ensureAI();
+  const t=performance.now(),W=entry.img.naturalWidth,H=entry.img.naturalHeight;
+  let x1=Infinity,y1=Infinity,x2=-Infinity,y2=-Infinity;
+  for(const p of pts){x1=Math.min(x1,p.x-r);y1=Math.min(y1,p.y-r);x2=Math.max(x2,p.x+r);y2=Math.max(y2,p.y+r)}
+  x1=Math.max(0,x1);y1=Math.max(0,y1);x2=Math.min(W,x2);y2=Math.min(H,y2);
+  if(x2<=x1||y2<=y1)return;
+  // work at full resolution when the stroke is small; large strokes are processed at most 3×3 tiles
+  const S=Math.max(x2-x1,y2-y1),sc=Math.min(1,1536/S),T=512/sc,P=32/sc,Q=576;
+  const tiles=[];for(let ty=y1;ty<y2;ty+=T)for(let tx=x1;tx<x2;tx+=T)tiles.push([tx,ty]);
+  const c=document.createElement('canvas');c.width=c.height=Q;const g=c.getContext('2d',{willReadFrequently:true});
+  const mc=document.createElement('canvas');mc.width=mc.height=Q;const mg=mc.getContext('2d',{willReadFrequently:true});
+  let i=0;
+  for(const [tx,ty] of tiles){
+    i++;status(`AI 복원 중… ${tiles.length>1?`${i}/${tiles.length}`:''}`);
+    const sx=tx-P,sy=ty-P,side=T+2*P,k=Q/side;
+    drawSource(entry,g,sx,sy,side,side,Q,Q);
+    const id=g.getImageData(0,0,Q,Q).data;
+    // brush mask for this tile (slightly dilated so the blemish edge is fully covered)
+    mg.clearRect(0,0,Q,Q);mg.strokeStyle=mg.fillStyle='#fff';mg.lineCap=mg.lineJoin='round';mg.lineWidth=2*r*k*1.15;
+    mg.beginPath();pts.forEach((p,j)=>j?mg.lineTo((p.x-sx)*k,(p.y-sy)*k):mg.moveTo((p.x-sx)*k,(p.y-sy)*k));
+    if(pts.length===1){mg.arc((pts[0].x-sx)*k,(pts[0].y-sy)*k,r*k*1.15,0,Math.PI*2);mg.fill()}else mg.stroke();
+    const md=mg.getImageData(0,0,Q,Q).data,n=Q*Q,img=new Float32Array(3*n),keep=new Float32Array(n);
+    let holes=0;
+    for(let p=0;p<n;p++){
+      const inside=sx+(p%Q)/k>=0&&sy+Math.floor(p/Q)/k>=0&&sx+(p%Q)/k<W&&sy+Math.floor(p/Q)/k<H;
+      const hole=md[p*4+3]>127;keep[p]=inside&&!hole?1:0;if(hole&&inside)holes++;
+      img[p]=id[p*4]/127.5-1;img[n+p]=id[p*4+1]/127.5-1;img[2*n+p]=id[p*4+2]/127.5-1;
+    }
+    if(!holes)continue;
+    const res=await AI.inpaintRegion(img,keep);
+    // patch = model output inside the brush (soft edge), transparent elsewhere
+    const pc=document.createElement('canvas');pc.width=pc.height=Q;const pg=pc.getContext('2d');
+    const soft=document.createElement('canvas');soft.width=soft.height=Q;const sg=soft.getContext('2d');sg.filter=`blur(${Math.max(1,r*k*0.12)}px)`;sg.drawImage(mc,0,0);
+    const sd=sg.getImageData(0,0,Q,Q).data,out=pg.createImageData(Q,Q),o=out.data;
+    for(let p=0;p<n;p++){o[p*4]=(res[p]+1)*127.5;o[p*4+1]=(res[n+p]+1)*127.5;o[p*4+2]=(res[2*n+p]+1)*127.5;o[p*4+3]=Math.min(md[p*4+3],sd[p*4+3])}
+    pg.putImageData(out,0,0);
+    (entry.manual||(entry.manual=[])).push({x:sx,y:sy,w:side,h:side,canvas:pc,stroke:entry.strokeId||0});
+  }
+  entry.strokeId=(entry.strokeId||0)+1;
+  status(`AI 복원 완료 · ${((performance.now()-t)/1000).toFixed(1)}초 · 실행 취소로 되돌릴 수 있습니다`);
 }
 stage.addEventListener('pointerup',endPointer);
 stage.addEventListener('pointercancel',endPointer);
@@ -222,24 +287,24 @@ async function select(e){
     status('얼굴 인식 모델 준비 중… 최초 실행은 인터넷 연결이 필요합니다.');
     if(!e.faces)await detect(e);if(token!==generation)return;
     drawOverlay();
-    if(!e.faces.length){status('얼굴을 찾지 못했습니다. AI 보정은 얼굴이 인식된 사진에만 적용됩니다. 수동 잡티 제거는 가능합니다.');return}
+    if(!e.faces.length){status('얼굴을 찾지 못했습니다. 자동 AI 보정은 얼굴이 인식된 사진에만 적용됩니다. AI 브러시는 사용할 수 있습니다.');return}
     status(`${e.faces.length}명 얼굴 인식 · AI 준비 중…`);
     try{if(!e.ai||e.aiStrength!==values.blemish)await runAI(e,!e.ai)}
     catch(err){if(token===generation){e.ai=null;status('AI 모델 오류: '+err.message+' · 보정이 적용되지 않았습니다. 아래 AI 진단에서 확인하세요.');$('aidebug').open=true}}
   }catch(err){if(token===generation)status('얼굴 인식 실패: '+err.message+' · 수동 보정은 가능합니다.')}
   finally{if(token===generation){busy=false;enable();schedule()}}
 }
-$('input').onchange=()=>{const files=[...$('input').files];if(!files.length||busy)return;entries=files.map(file=>({file,points:[],faces:null,img:null,ai:null}));select(entries[0]);$('input').value=''};
+$('input').onchange=()=>{const files=[...$('input').files];if(!files.length||busy)return;entries=files.map(file=>({file,manual:[],faces:null,img:null,ai:null}));select(entries[0]);$('input').value=''};
 $('auto').onclick=async()=>{const reblem=values.blemish!==recommended().blemish;values=recommended();sync();if(reblem&&current&&current.ai&&!busy){busy=true;enable();try{await runAI(current,false)}catch(e){status('AI 모델 오류: '+e.message)}finally{busy=false;enable()}}schedule()};
-$('reset').onclick=()=>{values=defaults();current.points=[];sync();schedule()};
+$('reset').onclick=()=>{values=defaults();current.manual=[];sync();schedule()};
 $('detect').onclick=()=>{current.faces=null;current.ai=null;select(current)};
 $('compare').onclick=()=>{original=!original;$('compare').textContent=original?'보정 보기':'원본 보기';schedule()};
 $('heal').onclick=()=>{
   manual=!manual;stage.classList.toggle('manual',manual);
-  $('heal').textContent=manual?'수동 모드 종료':'수동 잡티 제거';
+  $('heal').textContent=manual?'AI 브러시 종료':'AI 브러시';
   if(manual&&original){original=false;$('compare').textContent='원본 보기';schedule()}
 };
-$('undo').onclick=()=>{current.points.pop();schedule()};
+$('undo').onclick=()=>{if(!current.manual||!current.manual.length)return;const last=current.manual[current.manual.length-1].stroke;current.manual=current.manual.filter(p=>p.stroke!==last);schedule()};
 
 async function exportOne(e,v){
   await load(e);const c=canvas(1,1);render(e,c,Infinity,v);

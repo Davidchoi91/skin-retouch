@@ -333,3 +333,17 @@ export async function selfTest() {
   }
   return res;
 }
+
+/**
+ * AI inpainting of an arbitrary brushed region (manual brush).
+ * img: planar float [-1,1] 3×576×576, keep: 576×576 (1 = keep pixel, 0 = fill with model).
+ * Returns planar float 3×576×576: kept pixels unchanged, holes filled by the inpainting model.
+ */
+export async function inpaintRegion(img, keep) {
+  const Q = 576, n = Q * Q, masked = new Float32Array(3 * n);
+  for (let ch = 0; ch < 3; ch++) for (let p = 0; p < n; p++) masked[ch * n + p] = img[ch * n + p] * keep[p];
+  const out = await run('inpainting', { image: [masked, [1, 3, Q, Q]], mask: [keep, [1, 1, Q, Q]] });
+  const res = new Float32Array(3 * n);
+  for (let ch = 0; ch < 3; ch++) for (let p = 0; p < n; p++) res[ch * n + p] = masked[ch * n + p] + (1 - keep[p]) * out.data[ch * n + p];
+  return res;
+}
