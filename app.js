@@ -158,7 +158,7 @@ stage.addEventListener('contextmenu',e=>{if(manual)e.preventDefault()});
 function toImage(e){const r=cv.getBoundingClientRect();return {x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height,rw:r.width}}
 stage.addEventListener('pointerdown',e=>{
   if(!current||cv.hidden)return;
-  stage.setPointerCapture(e.pointerId);
+  try{stage.setPointerCapture(e.pointerId)}catch(_){}
   pointers.set(e.pointerId,local(e));
   const paint=manual&&!original&&pointers.size===1&&e.button===0&&!spaceHeld;
   if(pointers.size===1)gesture=paint?{paint:true,pts:[toImage(e)],moved:true}:{start:local(e),moved:false,last:local(e)};
