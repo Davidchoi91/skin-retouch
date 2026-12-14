@@ -1,5 +1,5 @@
-import * as AI from './ai-engine.js?v=7';
-import {findFaces} from './faces.js?v=7';
+import * as AI from './ai-engine.js?v=8';
+import {findFaces} from './faces.js?v=8';
 const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=true;
 const definitions=[
   ['blemish','AI 잡티 제거',60],
@@ -266,3 +266,12 @@ if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWor
 window.__skin={render,AI};
 
 $('selftest').onclick=async()=>{const b=$('selftest');b.disabled=true;try{await ensureAI();$('ailog').textContent+='자가진단 시작…\n';const r=await AI.selfTest();$('ailog').textContent+='자가진단 결과 '+JSON.stringify(r)+'\n';$('aiinfo').textContent+=' · 자가진단 '+(Object.values(r).every(x=>x.ok)?'통과':'실패')}catch(e){$('ailog').textContent+='오류 '+e.message+'\n'}finally{b.disabled=false}};
+
+/* ---------- brush-size cursor (manual mode) ---------- */
+const bc=$('brushCursor');let bcTimer;
+function showBrush(x,y){const d=+$('brush').value*2;bc.style.width=bc.style.height=d+'px';bc.style.left=x+'px';bc.style.top=y+'px';bc.style.display='block'}
+stage.addEventListener('pointermove',e=>{if(!manual||!current||cv.hidden){bc.style.display='none';return}const p=local(e);showBrush(p.x,p.y)});
+stage.addEventListener('pointerleave',()=>{bc.style.display='none'});
+stage.addEventListener('pointerdown',e=>{if(manual&&current){const p=local(e);showBrush(p.x,p.y)}});
+$('brush').addEventListener('input',()=>{if(!manual)return;const r=stage.getBoundingClientRect();showBrush(r.width/2,r.height/2);clearTimeout(bcTimer);bcTimer=setTimeout(()=>{bc.style.display='none'},1200)});
+$('heal').addEventListener('click',()=>{if(!manual)bc.style.display='none'});
