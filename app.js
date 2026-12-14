@@ -1,4 +1,4 @@
-const $=id=>document.getElementById(id), cv=$('canvas'), stage=$('stage');
+const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=true;
 const definitions=[
   ['spots','자동 잡티 제거',40],
   ['pigment','색소침착 완화',45],
@@ -19,7 +19,7 @@ for(const [key,name] of definitions){
 }
 function sync(){for(const [k] of definitions){$(k).value=values[k];$('out-'+k).value=values[k]}}
 function status(s){$('status').textContent=s}
-function enable(){for(const id of ['compare','heal','undo','zoom','zoomIn','zoomOut','auto','detect','reset','save','batch'])$(id).disabled=!current||busy}
+function enable(){for(const id of ['compare','heal','undo','zoom','zoomIn','zoomOut','showMask','auto','detect','reset','save','batch'])$(id).disabled=!current||busy}
 function canvas(w,h){const c=document.createElement('canvas');c.width=w;c.height=h;return c}
 function clamp(x,a=0,b=255){return Math.max(a,Math.min(b,x))}
 const c01=x=>x<0?0:x>1?1:x;
@@ -106,7 +106,7 @@ function faceEdit(g,face,w,h,v){
   for(const ids of [[33,133],[362,263]]){const a=face[ids[0]],b=face[ids[1]],ex=(a.x+b.x)*w/2-x,ey=(a.y+b.y)*h/2-y+fh*.055;eg.beginPath();eg.ellipse(ex,ey,Math.abs(a.x-b.x)*w*.6,fh*.045,0,0,Math.PI*2);eg.fill()}
   let em=null;if(v.eyes){const ec=canvas(cw,ch),ecg=ec.getContext('2d');ecg.filter=`blur(${Math.max(1,fw*.018)}px)`;ecg.drawImage(eye,0,0);em=ecg.getImageData(0,0,cw,ch).data}
 
-  const smoothing=v.smooth/100*.65,texture=v.texture/100,tone=v.tone/100*.42,kSpot=v.spots/100,kPig=v.pigment/100;
+  const smooth=v.smooth/100,texture=v.texture/100,tone=v.tone/100*.6,kSpot=v.spots/100,kPig=v.pigment/100;
   for(let i=0;i<d.length;i+=4){
     const weight=c01((m[i+3]/255-.5)*2);if(weight<.015||!hard[i+3])continue;
     const nL=lum(near,i),mL=lum(mid,i),aL=lum(d,i);
@@ -126,10 +126,11 @@ function faceEdit(g,face,w,h,v){
       pig=Math.min(1,c01((dark-1.5)/10)*(.1+.9*c01((satEx+.01)/.07))*kPig*1.8);
     }
     const wrinkle=v.wrinkles/100*.32*c01((mL-aL-3)/18);
+    const edge=Math.exp(-(((aL-mL)/30)**2)),sm=smooth*edge*.9,keep=sm*texture*.55;
     const eyeLift=em?em[i+3]/255*v.eyes/100*18:0;
     for(let k=0;k<3;k++){
       const a=d[i+k],high=a-near[i+k];
-      let delta=(mid[i+k]-near[i+k])*smoothing+(wide[i+k]-mid[i+k])*tone-high*smoothing*(1-texture)+(near[i+k]-a)*wrinkle+eyeLift;
+      let delta=(mid[i+k]-a)*sm+(a-fine[i+k])*keep+(wide[i+k]-mid[i+k])*tone+(near[i+k]-a)*wrinkle+eyeLift;
       if(spot)delta+=(midEnv[i+k]-a)*spot+(a-fine[i+k])*spot*.6;
       if(pig)delta+=(baseEnv[i+k]-mid[i+k])*pig*.9;
       d[i+k]=clamp(a+delta*weight);
@@ -158,8 +159,29 @@ function render(entry,target,max,v,raw=false){
 }
 function schedule(){
   clearTimeout(timer);
-  timer=setTimeout(()=>{if(current&&!busy){try{render(current,cv,previewMax,values,original)}catch(e){status('미리보기 오류: '+e.message)}}},100);
+  timer=setTimeout(()=>{if(current&&!busy){try{render(current,cv,previewMax,values,original)}catch(e){status('미리보기 오류: '+e.message)}drawOverlay()}},100);
 }
+
+/* ---------- detected-face overlay ---------- */
+function drawOverlay(){
+  const faces=current&&current.faces||[];
+  ov.hidden=!showMask||!faces.length||cv.hidden;if(ov.hidden)return;
+  const w=1200,h=Math.round(w*cv.height/cv.width);ov.width=w;ov.height=h;
+  const g=ov.getContext('2d');g.clearRect(0,0,w,h);
+  const lw=Math.max(1.5,w/500);
+  faces.forEach((face,n)=>{
+    const tmp=canvas(w,h),tg=tmp.getContext('2d');
+    tg.fillStyle='rgba(90,230,140,.22)';poly(tg,face,oval,w,h,0,0);
+    tg.globalCompositeOperation='destination-out';for(const hole of holes)poly(tg,face,hole,w,h,0,0);
+    g.drawImage(tmp,0,0);
+    g.lineWidth=lw;g.strokeStyle='rgba(90,230,140,.95)';
+    const path=ids=>{g.beginPath();ids.forEach((id,i)=>{const p=face[id];i?g.lineTo(p.x*w,p.y*h):g.moveTo(p.x*w,p.y*h)});g.closePath();g.stroke()};
+    path(oval);g.setLineDash([lw*3,lw*2]);g.strokeStyle='rgba(255,120,120,.9)';holes.forEach(path);g.setLineDash([]);
+    const top=face[10];g.font=`bold ${Math.round(w/45)}px system-ui,sans-serif`;g.fillStyle='rgba(90,230,140,1)';g.textAlign='center';
+    g.fillText(`얼굴 ${n+1}`,top.x*w,top.y*h-lw*4);
+  });
+}
+$('showMask').onclick=()=>{showMask=!showMask;$('showMask').textContent=showMask?'인식 영역 숨기기':'인식 영역 표시';drawOverlay()};
 
 /* ---------- view: zoom & pan ---------- */
 const view={z:1,tx:0,ty:0,baseW:0,baseH:0};
@@ -169,7 +191,7 @@ function fit(reset){
   const n=natural();if(!n)return;
   const r=stage.getBoundingClientRect(),f=Math.min(r.width/n.w,r.height/n.h);
   const oldW=view.baseW;view.baseW=n.w*f;view.baseH=n.h*f;
-  cv.style.width=view.baseW+'px';cv.style.height=view.baseH+'px';
+  cv.style.width=ov.style.width=view.baseW+'px';cv.style.height=ov.style.height=view.baseH+'px';
   if(reset||!oldW){view.z=1}
   clampView(true);
 }
@@ -177,7 +199,7 @@ function clampView(center){
   const r=stage.getBoundingClientRect(),W=view.baseW*view.z,H=view.baseH*view.z;
   if(W<=r.width)view.tx=(r.width-W)/2;else view.tx=Math.min(0,Math.max(r.width-W,view.tx));
   if(H<=r.height)view.ty=(r.height-H)/2;else view.ty=Math.min(0,Math.max(r.height-H,view.ty));
-  cv.style.transform=`translate(${view.tx}px,${view.ty}px) scale(${view.z})`;
+  cv.style.transform=ov.style.transform=`translate(${view.tx}px,${view.ty}px) scale(${view.z})`;
   const n=natural();
   if(n){const pct=Math.round(view.baseW*view.z*devicePixelRatio/n.w*100);$('zoom').textContent=view.z<=1.001?`맞춤 · ${pct}%`:`${pct}%`}
   wantSharp();
@@ -267,7 +289,7 @@ async function select(e){
     render(e,cv,previewMax,values);fit(true);
     status('얼굴 인식 모델 준비 중… 최초 실행은 인터넷 연결이 필요합니다.');
     if(!e.faces)await detect(e);if(token!==generation)return;
-    status(`${e.faces.length}명 얼굴 인식 · ${e.img.naturalWidth} × ${e.img.naturalHeight} px`+(e.faces.length?' · 휠/핀치로 확대, 드래그로 이동':' · 수동 보정을 사용하세요.'));
+    status(e.faces.length?`${e.faces.length}명 얼굴 인식 · 초록색 영역만 보정됩니다 · ${e.img.naturalWidth} × ${e.img.naturalHeight} px`:'얼굴을 찾지 못했습니다. 자동 보정은 적용되지 않으며 수동 잡티 제거만 가능합니다.');drawOverlay();
   }catch(err){if(token===generation)status('자동 인식 실패: '+err.message+' · 수동 보정은 가능합니다.')}
   finally{if(token===generation){busy=false;enable();schedule()}}
 }
