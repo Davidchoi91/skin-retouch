@@ -16,15 +16,16 @@ const BASE = new URL('./models/', import.meta.url);
 export const log = [];
 function note(msg) { const line = `[${new Date().toLocaleTimeString()}] ${msg}`; log.push(line); state.onLog && state.onLog(line); }
 
-const state = { ort: null, ep: null, manifest: null, sessions: {}, lowMemory: false, onLog: null, onProgress: null, info: {} };
+const state = { ort: null, ep: null, f16: false, manifest: null, sessions: {}, lowMemory: false, onLog: null, onProgress: null, info: {} };
 export function setHandlers({ onLog, onProgress }) { state.onLog = onLog; state.onProgress = onProgress; }
-export function info() { return { ...state.info, ep: state.ep, lowMemory: state.lowMemory, loaded: Object.keys(state.sessions) }; }
+export function info() { return { ...state.info, ep: state.ep, fp16: state.f16, lowMemory: state.lowMemory, loaded: Object.keys(state.sessions) }; }
 
+let adapterF16 = false;
 async function pickEP(force) {
-  if (force) return force;
-  try { if (navigator.gpu) { const a = await navigator.gpu.requestAdapter(); if (a) return 'webgpu'; } } catch (e) { note('WebGPU adapter error: ' + e.message); }
-  return 'wasm';
+  try { if (navigator.gpu) { const a = await navigator.gpu.requestAdapter(); if (a) { adapterF16 = a.features.has('shader-f16'); if (!force) return 'webgpu'; } } } catch (e) { note('WebGPU adapter error: ' + e.message); }
+  return force || 'wasm';
 }
+export const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 export async function init({ forceEP, lowMemory } = {}) {
   if (!state.ort) {
@@ -40,31 +41,36 @@ export async function init({ forceEP, lowMemory } = {}) {
   }
   const ep = await pickEP(forceEP);
   if (ep !== state.ep) { await releaseAll(); state.ep = ep; }
-  state.lowMemory = lowMemory ?? /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-  note(`execution provider: ${state.ep}${state.lowMemory ? ' · low-memory mode (one model in memory at a time)' : ''}`);
+  state.lowMemory = lowMemory ?? (isIOS || /Android/i.test(navigator.userAgent));
+  // half-size models when the GPU can run float16 (half the download and memory)
+  const f16 = state.ep === 'webgpu' && adapterF16;
+  if (f16 !== state.f16) { await releaseAll(); state.f16 = f16; }
+  note(`execution provider: ${state.ep}${state.f16 ? ' · float16 models' : ' · float32 models'}${state.lowMemory ? ' · low-memory mode (one model in memory at a time)' : ''}`);
   return info();
 }
 
+const fileKey = key => (state.f16 && state.manifest.models[key + '_fp16']) ? key + '_fp16' : key;
 async function fetchModel(key) {
-  const m = state.manifest.models[key];
+  const m = state.manifest.models[fileKey(key)];
   const cache = await caches.open(MODEL_CACHE);
   const out = new Uint8Array(m.bytes);
   let off = 0, fromCache = 0;
   for (let i = 0; i < m.parts.length; i++) {
     const url = new URL(m.parts[i], BASE).href;
-    let res = await cache.match(url);
-    if (res) fromCache++;
+    let buf;
+    const hit = await cache.match(url);
+    if (hit) { fromCache++; buf = await hit.arrayBuffer(); }
     else {
-      res = await fetch(url, { cache: 'no-cache' });
+      const res = await fetch(url, { cache: 'no-cache' });
       if (!res.ok) throw new Error(`${m.parts[i]} HTTP ${res.status}`);
-      await cache.put(url, res.clone());
+      buf = await res.arrayBuffer();
+      await cache.put(url, new Response(buf)); // same buffer, no second copy in memory
     }
-    const buf = new Uint8Array(await res.arrayBuffer());
-    out.set(buf, off); off += buf.length;
+    out.set(new Uint8Array(buf), off); off += buf.byteLength; buf = null;
     state.onProgress && state.onProgress(key, off / m.bytes);
   }
   if (off !== m.bytes) { await cache.delete(new URL(m.parts[0], BASE).href); throw new Error(`${key}: size ${off} ≠ ${m.bytes}`); }
-  note(`${key}: ${(m.bytes / 1048576).toFixed(1)} MB (${fromCache}/${m.parts.length} parts from cache)`);
+  note(`${fileKey(key)}: ${(m.bytes / 1048576).toFixed(1)} MB (${fromCache}/${m.parts.length} parts from cache)`);
   return out;
 }
 
@@ -75,14 +81,22 @@ async function releaseAll(except) {
 async function session(key) {
   if (state.sessions[key]) return state.sessions[key];
   if (state.lowMemory) await releaseAll(key);
-  const bytes = await fetchModel(key);
+  let bytes = await fetchModel(key);
   const t = performance.now();
+  const opts = { executionProviders: [state.ep], graphOptimizationLevel: 'all' };
+  if (state.lowMemory) { opts.enableCpuMemArena = false; opts.enableMemPattern = false; }
   let s;
-  try { s = await state.ort.InferenceSession.create(bytes, { executionProviders: [state.ep], graphOptimizationLevel: 'all' }); }
+  try { s = await state.ort.InferenceSession.create(bytes, opts); }
   catch (e) {
-    if (state.ep === 'webgpu') { note(`${key}: WebGPU session failed (${e.message}) → WASM`); state.ep = 'wasm'; s = await state.ort.InferenceSession.create(bytes, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' }); }
+    if (state.ep === 'webgpu') {
+      note(`${key}: WebGPU session failed (${e.message}) → WASM float32`);
+      await releaseAll(); state.ep = 'wasm';
+      if (state.f16) { state.f16 = false; bytes = await fetchModel(key); }
+      s = await state.ort.InferenceSession.create(bytes, { ...opts, executionProviders: ['wasm'] });
+    }
     else throw e;
   }
+  bytes = null;
   note(`${key}: session ready on ${state.ep} in ${Math.round(performance.now() - t)} ms · inputs ${s.inputNames.join(',')} → outputs ${s.outputNames.join(',')}`);
   state.sessions[key] = s;
   return s;

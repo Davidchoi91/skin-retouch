@@ -1,5 +1,5 @@
-import * as AI from './ai-engine.js?v=12';
-import {findFaces} from './faces.js?v=12';
+import * as AI from './ai-engine.js?v=13';
+import {findFaces} from './faces.js?v=13';
 const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=true;
 const definitions=[
   ['blemish','AI 잡티 제거',60],
@@ -30,14 +30,28 @@ async function model(){
   })().catch(e=>{modelPromise=null;throw e});
   return modelPromise;
 }
+// iPhone/iPad Safari cannot hold or export a canvas above ~16.7 megapixels, so very large photos are reduced there
+const MAX_PIXELS=AI.isIOS?16000000:Infinity;
 async function load(entry){
   if(entry.img)return entry.img;
   const url=URL.createObjectURL(entry.file),im=new Image();
-  try{im.src=url;await im.decode();entry.img=im;return im}finally{URL.revokeObjectURL(url)}
+  try{
+    im.src=url;await im.decode();
+    const px=im.naturalWidth*im.naturalHeight;
+    if(px>MAX_PIXELS){
+      const k=Math.sqrt(MAX_PIXELS/px),c=canvas(Math.floor(im.naturalWidth*k),Math.floor(im.naturalHeight*k));
+      const g=c.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(im,0,0,c.width,c.height);
+      c.naturalWidth=c.width;c.naturalHeight=c.height;entry.reduced=[im.naturalWidth,im.naturalHeight];im.src='';
+      entry.img=c;return c;
+    }
+    entry.img=im;return im;
+  }finally{URL.revokeObjectURL(url)}
 }
 async function detect(entry){
   const im=await load(entry);
   entry.faces=findFaces(await model(),im,l=>{const el=$('ailog');if(el)el.textContent+=l+'\n'});
+  // on phones free the face detector before the AI models are loaded
+  if(AI.isIOS||/Android/i.test(navigator.userAgent)){try{(await modelPromise).close()}catch(_){}modelPromise=null}
   return entry.faces;
 }
 
@@ -69,11 +83,19 @@ AI.setHandlers({onLog:l=>{const el=$('ailog');if(el){el.textContent+=l+'\n';el.s
 async function ensureAI(){
   if(aiReady)return;
   await AI.init();aiReady=true;
-  $('aiinfo').textContent=`엔진: ONNX Runtime Web ${AI.ORT_VERSION} · ${AI.info().ep==='webgpu'?'WebGPU (GPU 가속)':'WASM (CPU)'}${AI.info().lowMemory?' · 저메모리 모드':''}`;
+  const i=AI.info();
+  $('aiinfo').textContent=`엔진: ONNX Runtime Web ${AI.ORT_VERSION} · ${i.ep==='webgpu'?'WebGPU (GPU 가속)':'WASM (CPU)'} · ${i.fp16?'경량 모델(fp16, 약 135MB)':'표준 모델(fp32, 약 260MB)'}${i.lowMemory?' · 저메모리 모드':''}`;
 }
+// crash note: if the phone kills the page (out of memory), the next start says where it stopped
+function markStage(name){try{name?localStorage.setItem('skin-stage',JSON.stringify({name,t:Date.now(),ua:navigator.userAgent})):localStorage.removeItem('skin-stage')}catch(_){}}
+try{const last=JSON.parse(localStorage.getItem('skin-stage')||'null');if(last&&Date.now()-last.t<3600e3){status(`지난번 실행이 "${last.name}" 단계에서 중단됐습니다(기기 메모리 부족으로 보입니다). 사진을 다시 가져와 주세요.`);$('ailog').textContent+=`[이전 실행 중단] ${last.name} · ${new Date(last.t).toLocaleTimeString()}\n`}localStorage.removeItem('skin-stage')}catch(_){}
 // analyze = run the detection model; strength changes only re-run inpainting + generator
 async function runAI(entry,analyze){
   if(!entry.faces||!entry.faces.length){entry.ai=null;return}
+  markStage('AI 모델 준비·처리');
+  try{await runAIinner(entry,analyze)}finally{markStage(null)}
+}
+async function runAIinner(entry,analyze){
   await ensureAI();
   const t=performance.now();
   if(analyze||!entry.ai){
@@ -83,7 +105,7 @@ async function runAI(entry,analyze){
   for(let i=0;i<entry.ai.length;i++){status(`AI 잡티 복원·피부 보정 중… 얼굴 ${i+1}/${entry.ai.length}`);await AI.inpaintAndRetouch(entry.ai[i],values.blemish/100)}
   entry.aiStrength=values.blemish;entry.aiVersion=(entry.aiVersion||0)+1;
   const px=entry.ai.reduce((a,r)=>a+r.maskCount,0);
-  status(`AI 보정 완료 · 얼굴 ${entry.ai.length}명 · 잡티 ${px.toLocaleString()}px 검출 · ${((performance.now()-t)/1000).toFixed(1)}초 (${AI.info().ep==='webgpu'?'GPU':'CPU'})`);
+  status(`AI 보정 완료 · 얼굴 ${entry.ai.length}명 · 잡티 ${px.toLocaleString()}px 검출 · ${((performance.now()-t)/1000).toFixed(1)}초 (${AI.info().ep==='webgpu'?'GPU':'CPU'})`+(entry.reduced?` · 아이폰 한도로 ${entry.img.width}×${entry.img.height}로 처리·저장`:''));
 }
 function schedule(){
   clearTimeout(timer);
@@ -222,7 +244,7 @@ let strokeChain=Promise.resolve();
 function queueStroke(entry,pts,r){
   entry.pending=(entry.pending||0)+1;
   const mode=brushMode,amount=+$('smoothAmt').value/100;
-  strokeChain=strokeChain.then(()=>mode==='smooth'?aiSmooth(entry,pts,r,amount):aiStroke(entry,pts,r)).catch(e=>status('AI 복원 오류: '+e.message+' · 이 브러시는 적용되지 않았습니다.')).finally(()=>{entry.pending--;if(entry===current){clearStroke();schedule()}});
+  strokeChain=strokeChain.then(()=>{markStage('AI 브러시');return mode==='smooth'?aiSmooth(entry,pts,r,amount):aiStroke(entry,pts,r)}).finally(()=>markStage(null)).catch(e=>status('AI 복원 오류: '+e.message+' · 이 브러시는 적용되지 않았습니다.')).finally(()=>{entry.pending--;if(entry===current){clearStroke();schedule()}});
 }
 // draw the original photo plus earlier AI brush results for a natural-pixel region
 function drawSource(entry,g,sx,sy,sw,sh,dw,dh){
@@ -357,10 +379,10 @@ async function select(e){
     cv.hidden=false;$('empty').hidden=true;previewMax=1400;
     render(e,cv,previewMax,values);fit(true);
     status('얼굴 인식 모델 준비 중… 최초 실행은 인터넷 연결이 필요합니다.');
-    if(!e.faces)await detect(e);if(token!==generation)return;
+    if(!e.faces){markStage('얼굴 인식');try{await detect(e)}finally{markStage(null)}}if(token!==generation)return;
     drawOverlay();
     if(!e.faces.length){status('얼굴을 찾지 못했습니다. 자동 AI 보정은 얼굴이 인식된 사진에만 적용됩니다. AI 브러시는 사용할 수 있습니다.');return}
-    status(`${e.faces.length}명 얼굴 인식 · AI 준비 중…`);
+    status(`${e.faces.length}명 얼굴 인식 · AI 준비 중…`+(e.reduced?` · 아이폰 메모리 한도로 ${e.reduced[0]}×${e.reduced[1]} → ${e.img.width}×${e.img.height}로 줄여 처리`:''));
     try{if(!e.ai||e.aiStrength!==values.blemish)await runAI(e,!e.ai)}
     catch(err){if(token===generation){e.ai=null;status('AI 모델 오류: '+err.message+' · 보정이 적용되지 않았습니다. 아래 AI 진단에서 확인하세요.');$('aidebug').open=true}}
   }catch(err){if(token===generation)status('얼굴 인식 실패: '+err.message+' · 수동 보정은 가능합니다.')}

@@ -32,6 +32,34 @@
     "retouch_generator.onnx.part1"
    ],
    "from": "pytorch_model.pt"
+  },
+  "detection_fp16": {
+   "file": "local_detection.fp16.onnx",
+   "bytes": 36075878,
+   "sha256": "e79efaa994d08ec6c690388f5e6a77b4b7ab880fac1b0810ff2edf498aebb5be",
+   "parts": [
+    "local_detection.fp16.onnx.part0"
+   ],
+   "from": "float16 conversion (onnxconverter-common, keep_io_types) of local_detection.onnx"
+  },
+  "inpainting_fp16": {
+   "file": "local_inpainting.fp16.onnx",
+   "bytes": 72150076,
+   "sha256": "36a43f4b8514b57d04f5390a8033f93cb00492171bba922c528a26f336b02712",
+   "parts": [
+    "local_inpainting.fp16.onnx.part0",
+    "local_inpainting.fp16.onnx.part1"
+   ],
+   "from": "float16 conversion (onnxconverter-common, keep_io_types) of local_inpainting.onnx"
+  },
+  "generator_fp16": {
+   "file": "retouch_generator.fp16.onnx",
+   "bytes": 26801000,
+   "sha256": "c9a22ae083b89c9ccef1af19551773a0d7d694ea3be38c86ee1dfca6879d7112",
+   "parts": [
+    "retouch_generator.fp16.onnx.part0"
+   ],
+   "from": "float16 conversion (onnxconverter-common, keep_io_types) of retouch_generator.onnx"
   }
  }
 }
