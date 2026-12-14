@@ -42,6 +42,7 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #2c3033;
 <script type="module">
 import * as AI from './ai-engine.js';
 import {faceEdit} from './legacy-filter.js';
+import {findFaces} from './faces.js';
 const $=id=>document.getElementById(id);
 const logEl=$('log');const L=s=>{logEl.textContent+=s+'\n';logEl.scrollTop=1e9};
 AI.setHandlers({onLog:L,onProgress:(k,f)=>{$('bar').style.width=(f*100).toFixed(0)+'%';$('stat').textContent=`${k} 모델 받는 중 ${(f*100).toFixed(0)}%`}});
@@ -52,8 +53,7 @@ async function detectFaces(im){
   if(!landmarker){const {FaceLandmarker,FilesetResolver}=await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/+esm');
    const fs=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm');
    landmarker=await FaceLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:'CPU'},runningMode:'IMAGE',numFaces:8,minFaceDetectionConfidence:.35});}
-  const s=Math.min(1,1600/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');c.width=Math.round(im.naturalWidth*s);c.height=Math.round(im.naturalHeight*s);c.getContext('2d').drawImage(im,0,0,c.width,c.height);
-  return landmarker.detect(c).faceLandmarks.map(l=>({landmarks:l}));
+  return findFaces(landmarker,im,L).map(l=>({landmarks:l}));
 }
 async function setImage(blob){
   img=new Image();img.src=URL.createObjectURL(blob);await img.decode();results=[];

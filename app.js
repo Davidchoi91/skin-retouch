@@ -1,4 +1,5 @@
-import * as AI from './ai-engine.js?v=6';
+import * as AI from './ai-engine.js?v=7';
+import {findFaces} from './faces.js?v=7';
 const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=true;
 const definitions=[
   ['blemish','AI 잡티 제거',60],
@@ -36,10 +37,7 @@ async function load(entry){
 }
 async function detect(entry){
   const im=await load(entry);
-  const scale=Math.min(1,1600/Math.max(im.naturalWidth,im.naturalHeight));
-  const c=canvas(Math.round(im.naturalWidth*scale),Math.round(im.naturalHeight*scale));
-  c.getContext('2d').drawImage(im,0,0,c.width,c.height);
-  entry.faces=(await model()).detect(c).faceLandmarks;
+  entry.faces=findFaces(await model(),im,l=>{const el=$('ailog');if(el)el.textContent+=l+'\n'});
   return entry.faces;
 }
 
