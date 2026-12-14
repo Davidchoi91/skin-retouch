@@ -1,5 +1,5 @@
-import * as AI from './ai-engine.js?v=18';
-import {findFaces} from './faces.js?v=18';
+import * as AI from './ai-engine.js?v=19';
+import {findFaces} from './faces.js?v=19';
 const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=false;
 const definitions=[
   ['blemish','AI 잡티 제거',60],
@@ -260,6 +260,9 @@ function queueStroke(entry,pts,r){
 // draw the original photo plus earlier AI brush results for a natural-pixel region
 function drawSource(entry,g,sx,sy,sw,sh,dw,dh){
   g.clearRect(0,0,dw,dh);g.drawImage(entry.img,sx,sy,sw,sh,0,0,dw,dh);
+  // include the automatic AI correction so the brushed area matches its surroundings
+  const k=dw/sw;
+  if(entry.ai)for(const r of entry.ai)AI.composite(g,r,k,{blemish:values.blemish>0||values.pigment>0,degree:values.retouch/100,ox:sx*k,oy:sy*k});
   for(const p of entry.manual||[])if(p.x<sx+sw&&p.x+p.w>sx&&p.y<sy+sh&&p.y+p.h>sy)g.drawImage(p.canvas,(p.x-sx)*dw/sw,(p.y-sy)*dh/sh,p.w*dw/sw,p.h*dh/sh);
 }
 /* AI smoothing brush: the retouch generator's blend layer, at full strength, only inside the stroke */
@@ -342,9 +345,9 @@ async function aiStroke(entry,pts,r){
     drawSource(entry,g,sx,sy,side,side,Q,Q);
     const id=g.getImageData(0,0,Q,Q).data;
     // brush mask for this tile (slightly dilated so the blemish edge is fully covered)
-    mg.clearRect(0,0,Q,Q);mg.strokeStyle=mg.fillStyle='#fff';mg.lineCap=mg.lineJoin='round';mg.lineWidth=2*r*k*1.15;
+    mg.clearRect(0,0,Q,Q);mg.strokeStyle=mg.fillStyle='#fff';mg.lineCap=mg.lineJoin='round';mg.lineWidth=2*r*k*1.35;
     mg.beginPath();pts.forEach((p,j)=>j?mg.lineTo((p.x-sx)*k,(p.y-sy)*k):mg.moveTo((p.x-sx)*k,(p.y-sy)*k));
-    if(pts.length===1){mg.arc((pts[0].x-sx)*k,(pts[0].y-sy)*k,r*k*1.15,0,Math.PI*2);mg.fill()}else mg.stroke();
+    if(pts.length===1){mg.arc((pts[0].x-sx)*k,(pts[0].y-sy)*k,r*k*1.35,0,Math.PI*2);mg.fill()}else mg.stroke();
     const md=mg.getImageData(0,0,Q,Q).data,n=Q*Q,img=new Float32Array(3*n),keep=new Float32Array(n);
     let holes=0;
     const ix0=Math.ceil(-sx*k),iy0=Math.ceil(-sy*k),ix1=(W-sx)*k,iy1=(H-sy)*k;
@@ -356,11 +359,17 @@ async function aiStroke(entry,pts,r){
     if(!holes)continue;
     await new Promise(r=>requestAnimationFrame(()=>r()));
     const res=await AI.inpaintRegion(img,keep);
-    // patch = model output inside the brush (soft edge), transparent elsewhere
+    // fine grain (pores) of the current pixels, put back on the AI fill so the repaired skin is not flat
+    const fine=document.createElement('canvas');fine.width=fine.height=Q;const fg=fine.getContext('2d',{willReadFrequently:true});
+    fg.filter=`blur(${Math.max(0.8,1.1*Math.min(1,k))}px)`;fg.drawImage(c,0,0);const fb=fg.getImageData(0,0,Q,Q).data;
+    // soft edge on both sides of the brush boundary
     const pc=document.createElement('canvas');pc.width=pc.height=Q;const pg=pc.getContext('2d');
-    const soft=document.createElement('canvas');soft.width=soft.height=Q;const sg=soft.getContext('2d');sg.filter=`blur(${Math.max(1,r*k*0.12)}px)`;sg.drawImage(mc,0,0);
+    const soft=document.createElement('canvas');soft.width=soft.height=Q;const sg=soft.getContext('2d');sg.filter=`blur(${Math.max(1.5,r*k*0.22)}px)`;sg.drawImage(mc,0,0);
     const sd=sg.getImageData(0,0,Q,Q).data,out=pg.createImageData(Q,Q),o=out.data;
-    for(let p=0;p<n;p++){o[p*4]=(res[p]+1)*127.5;o[p*4+1]=(res[n+p]+1)*127.5;o[p*4+2]=(res[2*n+p]+1)*127.5;o[p*4+3]=Math.min(md[p*4+3],sd[p*4+3])}
+    for(let p=0;p<n;p++){
+      for(let ch=0;ch<3;ch++){const grain=Math.max(-10,Math.min(10,id[p*4+ch]-fb[p*4+ch]));o[p*4+ch]=(res[ch*n+p]+1)*127.5+(keep[p]?0:grain*0.7)}
+      o[p*4+3]=sd[p*4+3];
+    }
     pg.putImageData(out,0,0);
     (entry.manual||(entry.manual=[])).push({x:sx,y:sy,w:side,h:side,canvas:pc,stroke:entry.strokeId||0});
   }

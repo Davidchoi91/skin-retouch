@@ -331,19 +331,21 @@ function lowPart(r, degree) {
  * opts: { blemish: bool, degree: 0..1, keepColour: bool (default true), raw: bool (upstream formula, for comparison) }
  */
 export function composite(ctx, r, scale, opts) {
-  const tx = Math.round(r.roi.x * scale), ty = Math.round(r.roi.y * scale);
+  // opts.ox/oy: canvas origin in scaled photo pixels (to paint a crop of the photo)
+  const tx = Math.round(r.roi.x * scale - (opts.ox || 0)), ty = Math.round(r.roi.y * scale - (opts.oy || 0));
   const tw = Math.max(1, Math.round(r.roi.w * scale)), th = Math.max(1, Math.round(r.roi.h * scale));
-  const W = Math.min(tw, ctx.canvas.width - tx), H = Math.min(th, ctx.canvas.height - ty);
+  const xs = Math.max(0, -tx), ys = Math.max(0, -ty), xe = Math.min(tw, ctx.canvas.width - tx), ye = Math.min(th, ctx.canvas.height - ty);
+  const W = xe - xs, H = ye - ys;
   if (W < 1 || H < 1 || !r.mg) return;
-  const im = ctx.getImageData(tx, ty, W, H), d = im.data, n = r.wL * r.hL, N = 512 * 512;
+  const im = ctx.getImageData(tx + xs, ty + ys, W, H), d = im.data, n = r.wL * r.hL, N = 512 * 512;
   const degree = opts.degree ?? 0.7, keepColour = opts.keepColour !== false && !opts.raw;
   const dlow = keepColour ? lowPart(r, degree) : null;
   const sxL = r.wL / tw, syL = r.hL / th, sx5 = 512 / tw, sy5 = 512 / th;
   const samp = (arr, off, sw, sh, fx, fy) => { const x0 = Math.min(sw - 1, Math.max(0, Math.floor(fx))), y0 = Math.min(sh - 1, Math.max(0, Math.floor(fy))), x1 = Math.min(sw - 1, x0 + 1), y1 = Math.min(sh - 1, y0 + 1), ax = Math.min(1, Math.max(0, fx - x0)), ay = Math.min(1, Math.max(0, fy - y0)); const a = arr[off + y0 * sw + x0] + (arr[off + y0 * sw + x1] - arr[off + y0 * sw + x0]) * ax, b = arr[off + y1 * sw + x0] + (arr[off + y1 * sw + x1] - arr[off + y1 * sw + x0]) * ax; return a + (b - a) * ay; };
-  for (let y = 0; y < H; y++) {
+  for (let y = ys; y < ye; y++) {
     const fyL = (y + .5) * syL - .5, fy5 = (y + .5) * sy5 - .5, v = (y + .5) / th;
-    for (let x = 0; x < W; x++) {
-      const i = (y * W + x) * 4, fxL = (x + .5) * sxL - .5, fx5 = (x + .5) * sx5 - .5, u = (x + .5) / tw;
+    for (let x = xs; x < xe; x++) {
+      const i = ((y - ys) * W + (x - xs)) * 4, fxL = (x + .5) * sxL - .5, fx5 = (x + .5) * sx5 - .5, u = (x + .5) / tw;
       let R = d[i], G = d[i + 1], B = d[i + 2];
       // 1. inpainted blemish pixels only
       if (opts.blemish && r.maskCount) {
@@ -371,7 +373,7 @@ export function composite(ctx, r, scale, opts) {
       d[i] = R; d[i + 1] = G; d[i + 2] = B;
     }
   }
-  ctx.putImageData(im, tx, ty);
+  ctx.putImageData(im, tx + xs, ty + ys);
 }
 
 /** red overlay of the detected blemish mask */
