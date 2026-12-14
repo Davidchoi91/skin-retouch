@@ -1,5 +1,5 @@
-import * as AI from './ai-engine.js?v=9';
-import {findFaces} from './faces.js?v=9';
+import * as AI from './ai-engine.js?v=11';
+import {findFaces} from './faces.js?v=11';
 const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=true;
 const definitions=[
   ['blemish','AI 잡티 제거',60],
@@ -50,7 +50,15 @@ function render(entry,target,max,v,raw=false){
   target.width=w;target.height=h;
   const g=target.getContext('2d',{willReadFrequently:true});g.drawImage(im,0,0,w,h);
   if(!raw){
-    if(entry.ai)for(const r of entry.ai)AI.composite(g,r,s,{blemish:v.blemish>0,degree:v.retouch/100});
+    if(entry.ai){
+      // the AI composite only changes when sliders or AI results change: reuse it for preview redraws
+      const key=`${w}x${h}|${v.blemish>0}|${v.retouch}|${entry.aiVersion||0}`;
+      if(max!==Infinity&&entry.aiCache&&entry.aiCacheKey===key)g.drawImage(entry.aiCache,0,0);
+      else{
+        for(const r of entry.ai)AI.composite(g,r,s,{blemish:v.blemish>0,degree:v.retouch/100});
+        if(max!==Infinity){const c=entry.aiCache||document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(target,0,0);entry.aiCache=c;entry.aiCacheKey=key}
+      }
+    }
     for(const p of entry.manual||[])g.drawImage(p.canvas,p.x*s,p.y*s,p.w*s,p.h*s);
   }
   return s;
@@ -73,7 +81,7 @@ async function runAI(entry,analyze){
     for(let i=0;i<entry.faces.length;i++){status(`AI 잡티 검출 중… 얼굴 ${i+1}/${entry.faces.length}`);entry.ai.push(await AI.analyzeFace(entry.img,{landmarks:entry.faces[i]},{localMax:AI.info().lowMemory?1024:2048}))}
   }
   for(let i=0;i<entry.ai.length;i++){status(`AI 잡티 복원·피부 보정 중… 얼굴 ${i+1}/${entry.ai.length}`);await AI.inpaintAndRetouch(entry.ai[i],values.blemish/100)}
-  entry.aiStrength=values.blemish;
+  entry.aiStrength=values.blemish;entry.aiVersion=(entry.aiVersion||0)+1;
   const px=entry.ai.reduce((a,r)=>a+r.maskCount,0);
   status(`AI 보정 완료 · 얼굴 ${entry.ai.length}명 · 잡티 ${px.toLocaleString()}px 검출 · ${((performance.now()-t)/1000).toFixed(1)}초 (${AI.info().ep==='webgpu'?'GPU':'CPU'})`);
 }
@@ -244,12 +252,14 @@ async function aiStroke(entry,pts,r){
     if(pts.length===1){mg.arc((pts[0].x-sx)*k,(pts[0].y-sy)*k,r*k*1.15,0,Math.PI*2);mg.fill()}else mg.stroke();
     const md=mg.getImageData(0,0,Q,Q).data,n=Q*Q,img=new Float32Array(3*n),keep=new Float32Array(n);
     let holes=0;
+    const ix0=Math.ceil(-sx*k),iy0=Math.ceil(-sy*k),ix1=(W-sx)*k,iy1=(H-sy)*k;
     for(let p=0;p<n;p++){
-      const inside=sx+(p%Q)/k>=0&&sy+Math.floor(p/Q)/k>=0&&sx+(p%Q)/k<W&&sy+Math.floor(p/Q)/k<H;
+      const px=p%Q,py=(p-px)/Q,inside=px>=ix0&&py>=iy0&&px<ix1&&py<iy1;
       const hole=md[p*4+3]>127;keep[p]=inside&&!hole?1:0;if(hole&&inside)holes++;
       img[p]=id[p*4]/127.5-1;img[n+p]=id[p*4+1]/127.5-1;img[2*n+p]=id[p*4+2]/127.5-1;
     }
     if(!holes)continue;
+    await new Promise(r=>requestAnimationFrame(()=>r()));
     const res=await AI.inpaintRegion(img,keep);
     // patch = model output inside the brush (soft edge), transparent elsewhere
     const pc=document.createElement('canvas');pc.width=pc.height=Q;const pg=pc.getContext('2d');
@@ -333,10 +343,19 @@ window.__skin={render,AI};
 $('selftest').onclick=async()=>{const b=$('selftest');b.disabled=true;try{await ensureAI();$('ailog').textContent+='자가진단 시작…\n';const r=await AI.selfTest();$('ailog').textContent+='자가진단 결과 '+JSON.stringify(r)+'\n';$('aiinfo').textContent+=' · 자가진단 '+(Object.values(r).every(x=>x.ok)?'통과':'실패')}catch(e){$('ailog').textContent+='오류 '+e.message+'\n'}finally{b.disabled=false}};
 
 /* ---------- brush-size cursor (manual mode) ---------- */
+// Mouse: the circle is the browser's own cursor image, so it keeps moving smoothly while the AI is busy.
+// Touch / slider preview: a positioned circle.
 const bc=$('brushCursor');let bcTimer;
+function cursorCss(){
+  const d=Math.max(4,Math.min(126,Math.round(+$('brush').value*2))),S=d+4,h=S/2;
+  const svg=`<svg xmlns='http://www.w3.org/2000/svg' width='${S}' height='${S}'><circle cx='${h}' cy='${h}' r='${d/2}' fill='none' stroke='black' stroke-width='3' opacity='.7'/><circle cx='${h}' cy='${h}' r='${d/2}' fill='none' stroke='white' stroke-width='1.4'/><circle cx='${h}' cy='${h}' r='1.2' fill='white' stroke='black' stroke-width='.6'/></svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${Math.round(h)} ${Math.round(h)}, crosshair`;
+}
+function updateCursor(){stage.style.cursor=manual&&!spaceHeld?cursorCss():''}
 function showBrush(x,y){const d=+$('brush').value*2;bc.style.width=bc.style.height=d+'px';bc.style.left=x+'px';bc.style.top=y+'px';bc.style.display='block'}
-stage.addEventListener('pointermove',e=>{if(!manual||!current||cv.hidden){bc.style.display='none';return}const p=local(e);showBrush(p.x,p.y)});
-stage.addEventListener('pointerleave',()=>{bc.style.display='none'});
-stage.addEventListener('pointerdown',e=>{if(manual&&current){const p=local(e);showBrush(p.x,p.y)}});
-$('brush').addEventListener('input',()=>{if(!manual)return;const r=stage.getBoundingClientRect();showBrush(r.width/2,r.height/2);clearTimeout(bcTimer);bcTimer=setTimeout(()=>{bc.style.display='none'},1200)});
-$('heal').addEventListener('click',()=>{if(!manual)bc.style.display='none'});
+stage.addEventListener('pointerdown',e=>{if(manual&&current&&e.pointerType!=='mouse'){const p=local(e);showBrush(p.x,p.y);clearTimeout(bcTimer);bcTimer=setTimeout(()=>{bc.style.display='none'},600)}});
+stage.addEventListener('pointermove',e=>{if(e.pointerType==='mouse')bc.style.display='none';else if(manual&&pointers.size===1){const p=local(e);showBrush(p.x,p.y)}});
+$('brush').addEventListener('input',()=>{updateCursor();if(!manual)return;const r=stage.getBoundingClientRect();showBrush(r.width/2,r.height/2);clearTimeout(bcTimer);bcTimer=setTimeout(()=>{bc.style.display='none'},1200)});
+$('heal').addEventListener('click',()=>{updateCursor();if(!manual)bc.style.display='none'});
+addEventListener('keydown',e=>{if(e.code==='Space')updateCursor()});
+addEventListener('keyup',e=>{if(e.code==='Space')updateCursor()});
