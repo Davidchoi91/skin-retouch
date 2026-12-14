@@ -1,5 +1,5 @@
-import * as AI from './ai-engine.js?v=15';
-import {findFaces} from './faces.js?v=15';
+import * as AI from './ai-engine.js?v=16';
+import {findFaces} from './faces.js?v=16';
 const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=true;
 const definitions=[
   ['blemish','AI 잡티 제거',60],
@@ -455,3 +455,11 @@ $('brush').addEventListener('input',()=>{updateCursor();if(!manual)return;const 
 $('heal').addEventListener('click',()=>{updateCursor();if(!manual)bc.style.display='none'});
 addEventListener('keydown',e=>{if(e.code==='Space')updateCursor()});
 addEventListener('keyup',e=>{if(e.code==='Space')updateCursor()});
+
+/* ---------- brush tool bar (shown above the photo while the AI brush is on) ---------- */
+function syncBrushBar(){$('brushbar').hidden=!manual;$('brushv').value=$('brush').value;$('smoothv').value=$('smoothAmt').value}
+$('heal').addEventListener('click',()=>{syncBrushBar();if(manual&&innerWidth<=750)$('brushbar').scrollIntoView({block:'nearest',behavior:'smooth'})});
+$('brushDone').onclick=()=>{if(manual)$('heal').click()};
+$('brushUndo').onclick=()=>$('undo').click();
+$('brush').addEventListener('input',syncBrushBar);
+$('smoothAmt').addEventListener('input',syncBrushBar);
