@@ -1,4 +1,4 @@
-const CACHE='skin-studio-v4';
+const CACHE='skin-studio-v5';
 const CORE=['./','./index.html','./app.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 const CDN=['cdn.jsdelivr.net','storage.googleapis.com'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(CORE.map(u=>new Request(u,{cache:'reload'})))).then(()=>self.skipWaiting())));
@@ -6,6 +6,7 @@ self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise
 self.addEventListener('fetch',e=>{
   if(e.request.method!=='GET')return;
   const u=new URL(e.request.url);
+  if(u.origin===self.location.origin&&u.pathname.includes('/models/'))return; // AI models are cached by ai-engine.js
   if(u.origin===self.location.origin){
     // app files: network first so updates show up right away, cache when offline
     e.respondWith((async()=>{

@@ -1,0 +1,143 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Skin Studio · AI 모델 테스트</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#151719;color:#e9e9e9;font:14px system-ui,sans-serif;padding:16px}
+h1{font-size:18px;margin:0 0 4px}small,.muted{color:#a0a5ab}
+button,select,.file{border:1px solid #45484c;border-radius:8px;background:#292c30;color:#fff;padding:8px 12px;font:inherit;cursor:pointer}
+button:disabled{opacity:.4}.primary{background:#d8edc5;color:#182318;border:0;font-weight:700}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px}
+.panel{background:#101113;border:1px solid #2c3033;border-radius:10px;padding:8px}
+.panel h3{margin:2px 0 8px;font-size:13px}.panel canvas{width:100%;display:block;border-radius:6px;image-rendering:auto}
+label.s{display:inline-flex;gap:6px;align-items:center}
+#log{white-space:pre-wrap;font:12px ui-monospace,monospace;background:#0c0d0e;border:1px solid #2c3033;border-radius:8px;padding:10px;max-height:260px;overflow:auto}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #2c3033;padding:6px;text-align:right}td:first-child,th:first-child{text-align:left}
+.bad{color:#ff8a8a}.good{color:#a9e6a0}.prog{height:6px;background:#2c3033;border-radius:3px;overflow:hidden;width:220px}.prog i{display:block;height:100%;background:#d8edc5;width:0}
+</style></head><body>
+<h1>AI 피부 보정 모델 테스트</h1>
+<div class="muted">ModelScope <b>cv_unet_skin_retouching_torch</b> (ABPN, Apache-2.0) → ONNX → ONNX Runtime Web. 사진은 기기 밖으로 전송되지 않습니다.</div>
+<div class="row">
+ <label class="file">사진 선택<input id="file" type="file" accept="image/*" hidden></label>
+ <button id="sample">여드름 샘플 사진</button>
+ <select id="ep"><option value="">자동 (WebGPU → WASM)</option><option value="webgpu">WebGPU 강제</option><option value="wasm">WASM 강제</option></select>
+ <button id="selftest">모델 자가진단</button>
+ <button id="runbtn" class="primary" disabled>AI 실행</button>
+ <span class="prog"><i id="bar"></i></span><span id="stat" class="muted"></span>
+</div>
+<div class="row">
+ <label class="s">AI 잡티 제거 <input id="blem" type="range" min="0" max="100" value="60"><output id="blemv">60</output></label>
+ <label class="s">AI 피부 보정 <input id="deg" type="range" min="0" max="100" value="70"><output id="degv">70</output></label>
+ <label class="s"><input id="keep" type="checkbox" checked> 색감·밝기 유지</label>
+ <label class="s"><input id="showmask" type="checkbox"> 잡티 검출 마스크 표시</label>
+</div>
+<div class="grid">
+ <div class="panel"><h3>원본</h3><canvas id="c0"></canvas></div>
+ <div class="panel"><h3>기존 알고리즘 (블러·색상 임계값)</h3><canvas id="c1"></canvas></div>
+ <div class="panel"><h3>AI 모델 결과</h3><canvas id="c2"></canvas></div>
+</div>
+<h3>검증 수치 <small class="muted">(인식된 얼굴의 피부 영역 기준)</small></h3>
+<table id="metrics"><tr><th>항목</th><th>기존 알고리즘</th><th>AI 모델</th></tr></table>
+<p class="muted" style="font-size:12px">잡티 대비 = AI가 검출한 잡티 픽셀이 주변 피부보다 얼마나 진한지(낮을수록 잘 지워짐). 피부결 = 1px 단위 미세 질감 강도(원본 대비 %, 100%에 가까울수록 모공 유지). 색상 변화 ΔE = 잡티 외 피부의 평균 색 차이(작을수록 색감 유지). 밝기 변화 = 피부 평균 L* 차이.</p>
+<h3>디버그 로그</h3><div id="log"></div>
+<script type="module">
+import * as AI from './ai-engine.js';
+import {faceEdit} from './legacy-filter.js';
+const $=id=>document.getElementById(id);
+const logEl=$('log');const L=s=>{logEl.textContent+=s+'\n';logEl.scrollTop=1e9};
+AI.setHandlers({onLog:L,onProgress:(k,f)=>{$('bar').style.width=(f*100).toFixed(0)+'%';$('stat').textContent=`${k} 모델 받는 중 ${(f*100).toFixed(0)}%`}});
+let img=null,faces=[],results=[];
+const MAXP=1600;
+let landmarker;
+async function detectFaces(im){
+  if(!landmarker){const {FaceLandmarker,FilesetResolver}=await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/+esm');
+   const fs=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm');
+   landmarker=await FaceLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:'CPU'},runningMode:'IMAGE',numFaces:8,minFaceDetectionConfidence:.35});}
+  const s=Math.min(1,1600/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');c.width=Math.round(im.naturalWidth*s);c.height=Math.round(im.naturalHeight*s);c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+  return landmarker.detect(c).faceLandmarks.map(l=>({landmarks:l}));
+}
+async function setImage(blob){
+  img=new Image();img.src=URL.createObjectURL(blob);await img.decode();results=[];
+  L(`image ${img.naturalWidth}×${img.naturalHeight}`);
+  drawAll();
+  $('stat').textContent='얼굴 인식 중…';
+  faces=await detectFaces(img);L(`MediaPipe: ${faces.length} face(s)`);
+  $('stat').textContent=faces.length?`${faces.length}명 인식 · AI 실행을 누르세요`:'얼굴을 찾지 못했습니다';
+  $('runbtn').disabled=!faces.length;drawAll();
+}
+$('file').onchange=e=>e.target.files[0]&&setImage(e.target.files[0]);
+$('sample').onclick=async()=>{
+  // upstream sample: left half of examples.jpg (before)
+  const b=await (await fetch('https://raw.githubusercontent.com/aoguai/skin-retouching-onnxruntime/master/images/examples.jpg')).blob();
+  const i=new Image();i.src=URL.createObjectURL(b);await i.decode();const c=document.createElement('canvas');c.width=630;c.height=939;c.getContext('2d').drawImage(i,0,0);
+  setImage(await new Promise(r=>c.toBlob(r,'image/png')));
+};
+function scaleOf(){return Math.min(1,MAXP/Math.max(img.naturalWidth,img.naturalHeight))}
+function base(cv){const s=scaleOf();cv.width=Math.round(img.naturalWidth*s);cv.height=Math.round(img.naturalHeight*s);const g=cv.getContext('2d',{willReadFrequently:true});g.drawImage(img,0,0,cv.width,cv.height);return g}
+function drawAll(){
+  if(!img)return;
+  base($('c0'));
+  const g1=base($('c1'));for(const f of faces)faceEdit(g1,f.landmarks,g1.canvas.width,g1.canvas.height,{spots:40,pigment:45,smooth:20,texture:90,tone:15,eyes:0,wrinkles:0});
+  const g2=base($('c2'));const opts={blemish:+$('blem').value>0,degree:+$('deg').value/100,keepColour:$('keep').checked};
+  for(const r of results)AI.composite(g2,r,scaleOf(),opts);
+  if($('showmask').checked)for(const r of results)AI.drawMask(g2,r,scaleOf());
+  if(results.length)metrics();
+}
+for(const id of ['deg','keep','showmask'])$(id).addEventListener('input',()=>{$('degv').value=$('deg').value;drawAll()});
+$('blem').addEventListener('input',()=>$('blemv').value=$('blem').value);
+$('blem').addEventListener('change',()=>results.length&&runAI(true));
+$('selftest').onclick=async()=>{try{await AI.init({forceEP:$('ep').value||undefined});const r=await AI.selfTest();L('SELF-TEST '+JSON.stringify(r));L('engine '+JSON.stringify(AI.info()))}catch(e){L('ERROR '+e.message)}};
+$('runbtn').onclick=()=>runAI(false);
+async function runAI(reuse){
+  $('runbtn').disabled=true;
+  try{
+    await AI.init({forceEP:$('ep').value||undefined});
+    const t=performance.now();
+    if(!reuse){results=[];for(const f of faces){$('stat').textContent=`얼굴 ${results.length+1}/${faces.length} 잡티 검출…`;results.push(await AI.analyzeFace(img,f,{localMax:1024}))}}
+    for(let i=0;i<results.length;i++){$('stat').textContent=`얼굴 ${i+1}/${results.length} 복원·보정…`;await AI.inpaintAndRetouch(results[i],+$('blem').value/100)}
+    L(`AI total ${Math.round(performance.now()-t)} ms · ${JSON.stringify(AI.info())}`);
+    $('stat').textContent='완료';drawAll();
+  }catch(e){L('ERROR '+(e.stack||e.message));$('stat').innerHTML='<span class="bad">AI 모델 오류: '+e.message+'</span>'}
+  finally{$('runbtn').disabled=false}
+}
+// ---------- metrics ----------
+function lab(r,g,b){const f=c=>{c/=255;return c>.04045?((c+.055)/1.055)**2.4:c/12.92};let R=f(r),G=f(g),B=f(b);let X=(R*.4124+G*.3576+B*.1805)/.95047,Y=R*.2126+G*.7152+B*.0722,Z=(R*.0193+G*.1192+B*.9505)/1.08883;const h=t=>t>.008856?Math.cbrt(t):7.787*t+16/116;X=h(X);Y=h(Y);Z=h(Z);return [116*Y-16,500*(X-Y),200*(Y-Z)]}
+function stats(cv,r,s){
+  const x=Math.round(r.roi.x*s),y=Math.round(r.roi.y*s),w=Math.round(r.roi.w*s),h=Math.round(r.roi.h*s);
+  const d=cv.getContext('2d').getImageData(x,y,w,h).data,n=w*h,Lm=new Float32Array(n);
+  for(let i=0;i<n;i++)Lm[i]=.299*d[i*4]+.587*d[i*4+1]+.114*d[i*4+2];
+  return {d,w,h,Lm};
+}
+function blur(a,w,h,s){const r=Math.ceil(s*3),k=[];let t=0;for(let i=-r;i<=r;i++){k.push(Math.exp(-i*i/2/s/s));t+=k[k.length-1]}const o=new Float32Array(a.length),m=new Float32Array(a.length);for(let y=0;y<h;y++)for(let x=0;x<w;x++){let v=0;for(let i=-r;i<=r;i++)v+=a[y*w+Math.min(w-1,Math.max(0,x+i))]*k[i+r];m[y*w+x]=v/t}for(let y=0;y<h;y++)for(let x=0;x<w;x++){let v=0;for(let i=-r;i<=r;i++)v+=m[Math.min(h-1,Math.max(0,y+i))*w+x]*k[i+r];o[y*w+x]=v/t}return o}
+function metrics(){
+  const s=scaleOf(),rows={};
+  for(const r of results){
+    const O=stats($('c0'),r,s),A=stats($('c1'),r,s),B=stats($('c2'),r,s),w=O.w,h=O.h;
+    const sm=(arr,sw,sh,px,py)=>arr[Math.min(sh-1,Math.floor(py*sh/h))*sw+Math.min(sw-1,Math.floor(px*sw/w))];
+    const sig=Math.max(2,r.faceW*s*.03);
+    const bgO=blur(O.Lm,w,h,sig);
+    const res={};
+    for(const [name,X] of [['legacy',A],['ai',B]]){
+      const bgX=blur(X.Lm,w,h,sig),fO=blur(O.Lm,w,h,1.2),fX=blur(X.Lm,w,h,1.2);
+      let cb=0,ca=0,nb=0,to=0,tx=0,nt=0,de=0,dl=0;
+      for(let py=0;py<h;py++)for(let px=0;px<w;px++){const p=py*w+px;const skin=r.protect?sm(r.protect,r.wL,r.hL,px,py)>.9:true;if(!skin)continue;
+        const m=sm(r.mask,r.wL,r.hL,px,py);
+        if(m>.5){cb+=Math.max(0,bgO[p]-O.Lm[p]);ca+=Math.max(0,bgX[p]-X.Lm[p]);nb++;
+          const lo=lab(O.d[p*4],O.d[p*4+1],O.d[p*4+2]),lx=lab(X.d[p*4],X.d[p*4+1],X.d[p*4+2]);res.redO=(res.redO||0)+lo[1];res.redX=(res.redX||0)+lx[1];}
+        else{const a=O.Lm[p]-fO[p],b=X.Lm[p]-fX[p];to+=a*a;tx+=b*b;nt++;const lo=lab(O.d[p*4],O.d[p*4+1],O.d[p*4+2]),lx=lab(X.d[p*4],X.d[p*4+1],X.d[p*4+2]);de+=Math.hypot(lo[0]-lx[0],lo[1]-lx[1],lo[2]-lx[2]);dl+=lx[0]-lo[0];}}
+      rows[name]={contrastBefore:nb?cb/nb:0,contrastAfter:nb?ca/nb:0,removal:nb&&cb?1-ca/cb:0,redBefore:nb?res.redO/nb:0,redAfter:nb?res.redX/nb:0,texture:nt?Math.sqrt(tx/nt)/Math.sqrt(to/nt):1,dE:nt?de/nt:0,dL:nt?dl/nt:0,nb};
+    }
+  }
+  const f=(v,d=1)=>v.toFixed(d);
+  const t=$('metrics');t.innerHTML='<tr><th>항목 (얼굴 피부)</th><th>기존 알고리즘</th><th>AI 모델</th></tr>';
+  const R=rows,add=(k,a,b)=>t.insertAdjacentHTML('beforeend',`<tr><td>${k}</td><td>${a}</td><td>${b}</td></tr>`);
+  add('검출된 잡티 픽셀',R.legacy.nb,R.ai.nb);
+  add('잡티 대비 (원본 → 결과)',`${f(R.legacy.contrastBefore)} → ${f(R.legacy.contrastAfter)}`,`${f(R.ai.contrastBefore)} → ${f(R.ai.contrastAfter)}`);
+  add('잡티 제거율',f(R.legacy.removal*100,0)+'%',f(R.ai.removal*100,0)+'%');
+  add('잡티 붉은기 a* (원본 → 결과)',`${f(R.legacy.redBefore)} → ${f(R.legacy.redAfter)}`,`${f(R.ai.redBefore)} → ${f(R.ai.redAfter)}`);
+  add('피부결 유지',f(R.legacy.texture*100,0)+'%',f(R.ai.texture*100,0)+'%');
+  add('잡티 외 피부 색상 변화 ΔE',f(R.legacy.dE,2),f(R.ai.dE,2));
+  add('피부 밝기 변화 ΔL*',f(R.legacy.dL,2),f(R.ai.dL,2));
+  window.__metrics=R;
+}
+window.__ai=AI;
+</script></body></html>
