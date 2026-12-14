@@ -52,6 +52,7 @@ export async function init({ forceEP, lowMemory } = {}) {
 const fileKey = key => (state.f16 && state.manifest.models[key + '_fp16']) ? key + '_fp16' : key;
 async function fetchModel(key) {
   const m = state.manifest.models[fileKey(key)];
+  note(`${fileKey(key)}: loading ${(m.bytes / 1048576).toFixed(1)} MB…`);
   const cache = await caches.open(MODEL_CACHE);
   const out = new Uint8Array(m.bytes);
   let off = 0, fromCache = 0;
@@ -82,6 +83,7 @@ async function session(key) {
   if (state.sessions[key]) return state.sessions[key];
   if (state.lowMemory) await releaseAll(key);
   let bytes = await fetchModel(key);
+  note(`${key}: creating session…`);
   const t = performance.now();
   const opts = { executionProviders: [state.ep], graphOptimizationLevel: 'all' };
   if (state.lowMemory) { opts.enableCpuMemArena = false; opts.enableMemPattern = false; }
@@ -104,6 +106,7 @@ async function session(key) {
 
 async function run(key, feeds) {
   const s = await session(key);
+  note(`${key}: inference start [${Object.values(feeds).map(f => f[1].join('×')).join(', ')}]`);
   const t = performance.now();
   const tensors = {};
   for (const [name, [data, dims]] of Object.entries(feeds)) tensors[name] = new state.ort.Tensor('float32', data, dims);

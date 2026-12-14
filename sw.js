@@ -1,4 +1,4 @@
-const CACHE='skin-studio-v13';
+const CACHE='skin-studio-v14';
 const CORE=['./','./index.html','./app.js','./ai-engine.js','./faces.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 const CDN=['cdn.jsdelivr.net','storage.googleapis.com'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(CORE.map(u=>new Request(u,{cache:'reload'})))).then(()=>self.skipWaiting())));

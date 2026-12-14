@@ -1,5 +1,5 @@
-import * as AI from './ai-engine.js?v=13';
-import {findFaces} from './faces.js?v=13';
+import * as AI from './ai-engine.js?v=14';
+import {findFaces} from './faces.js?v=14';
 const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=true;
 const definitions=[
   ['blemish','AI 잡티 제거',60],
@@ -44,7 +44,7 @@ async function load(entry){
       c.naturalWidth=c.width;c.naturalHeight=c.height;entry.reduced=[im.naturalWidth,im.naturalHeight];im.src='';
       entry.img=c;return c;
     }
-    entry.img=im;return im;
+    keepLog(`사진 ${im.naturalWidth}×${im.naturalHeight}`);entry.img=im;return im;
   }finally{URL.revokeObjectURL(url)}
 }
 async function detect(entry){
@@ -79,7 +79,7 @@ function render(entry,target,max,v,raw=false){
 }
 /* ---------- AI pipeline ---------- */
 let aiReady=false;
-AI.setHandlers({onLog:l=>{const el=$('ailog');if(el){el.textContent+=l+'\n';el.scrollTop=1e9}},onProgress:(k,f)=>status(`AI 모델 준비 중 (${({detection:'잡티 검출',inpainting:'잡티 복원',generator:'피부 보정'})[k]}) ${Math.round(f*100)}% · 최초 1회 약 260MB를 받아 기기에 저장합니다`)});
+AI.setHandlers({onLog:l=>{const el=$('ailog');if(el){el.textContent+=l+'\n';el.scrollTop=1e9}keepLog(l)},onProgress:(k,f)=>status(`AI 모델 준비 중 (${({detection:'잡티 검출',inpainting:'잡티 복원',generator:'피부 보정'})[k]}) ${Math.round(f*100)}% · 최초 1회 약 260MB를 받아 기기에 저장합니다`)});
 async function ensureAI(){
   if(aiReady)return;
   await AI.init();aiReady=true;
@@ -87,8 +87,20 @@ async function ensureAI(){
   $('aiinfo').textContent=`엔진: ONNX Runtime Web ${AI.ORT_VERSION} · ${i.ep==='webgpu'?'WebGPU (GPU 가속)':'WASM (CPU)'} · ${i.fp16?'경량 모델(fp16, 약 135MB)':'표준 모델(fp32, 약 260MB)'}${i.lowMemory?' · 저메모리 모드':''}`;
 }
 // crash note: if the phone kills the page (out of memory), the next start says where it stopped
-function markStage(name){try{name?localStorage.setItem('skin-stage',JSON.stringify({name,t:Date.now(),ua:navigator.userAgent})):localStorage.removeItem('skin-stage')}catch(_){}}
-try{const last=JSON.parse(localStorage.getItem('skin-stage')||'null');if(last&&Date.now()-last.t<3600e3){status(`지난번 실행이 "${last.name}" 단계에서 중단됐습니다(기기 메모리 부족으로 보입니다). 사진을 다시 가져와 주세요.`);$('ailog').textContent+=`[이전 실행 중단] ${last.name} · ${new Date(last.t).toLocaleTimeString()}\n`}localStorage.removeItem('skin-stage')}catch(_){}
+// last log lines are kept on the device so a crash (page killed by the phone) can be diagnosed after it reopens
+function keepLog(l){try{const a=JSON.parse(localStorage.getItem('skin-log')||'[]');a.push(l);localStorage.setItem('skin-log',JSON.stringify(a.slice(-30)))}catch(_){}}
+function memInfo(){const m=performance.memory;return m?` · JS heap ${Math.round(m.usedJSHeapSize/1048576)}MB`:''}
+try{
+  const last=JSON.parse(localStorage.getItem('skin-stage')||'null'),lines=JSON.parse(localStorage.getItem('skin-log')||'[]');
+  if(last&&Date.now()-last.t<3600e3){
+    const tail=lines.slice(-4).map(l=>l.replace(/^\[[^\]]*\] /,'')).join(' / ');
+    status(`지난번 실행이 "${last.name}" 단계에서 중단됐습니다(기기 메모리 부족으로 보입니다). 마지막 기록: ${tail||'없음'}`);
+    $('ailog').textContent+=`[이전 실행 중단] ${last.name} · ${new Date(last.t).toLocaleTimeString()}\n`+lines.map(l=>'  '+l).join('\n')+'\n';
+    $('aidebug').open=true;
+  }
+  localStorage.removeItem('skin-stage');
+}catch(_){}
+function markStage(name){try{if(name){localStorage.setItem('skin-stage',JSON.stringify({name,t:Date.now()}));keepLog(`단계 시작: ${name}${memInfo()}`)}else localStorage.removeItem('skin-stage')}catch(_){}}
 // analyze = run the detection model; strength changes only re-run inpainting + generator
 async function runAI(entry,analyze){
   if(!entry.faces||!entry.faces.length){entry.ai=null;return}
