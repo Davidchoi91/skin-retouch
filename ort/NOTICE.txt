@@ -1,0 +1,6 @@
+ONNX Runtime Web 1.31.1 — https://github.com/microsoft/onnxruntime
+Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+
+Files: ort.all.min.mjs, ort-wasm-simd-threaded.jsep.mjs, ort-wasm-simd-threaded.jsep.wasm
+Change: ort.all.min.mjs — GpuDataManager.onReleaseSession also destroys the free-buffer pools
+when the last session is released, so GPU memory is returned between models on low-memory devices.

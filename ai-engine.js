@@ -9,7 +9,8 @@
 // the generator's overall brightness/colour shift so Lightroom colour is kept.
 
 export const ORT_VERSION = '1.31.1';
-const ORT_DIST = globalThis.SKIN_ORT_DIST || `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
+// self-hosted copy (patched to release pooled GPU memory between models, see ort/NOTICE.txt)
+const ORT_DIST = globalThis.SKIN_ORT_DIST || new URL('./ort/', import.meta.url).href;
 const MODEL_CACHE = 'skin-ai-models-v1';
 const BASE = new URL('./models/', import.meta.url);
 

@@ -1,5 +1,5 @@
-import * as AI from './ai-engine.js?v=14';
-import {findFaces} from './faces.js?v=14';
+import * as AI from './ai-engine.js?v=15';
+import {findFaces} from './faces.js?v=15';
 const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=true;
 const definitions=[
   ['blemish','AI 잡티 제거',60],
@@ -179,7 +179,7 @@ let sharpTimer;
 function wantSharp(){
   const n=natural();if(!n)return;
   const shown=Math.max(view.baseW,view.baseH)*view.z*devicePixelRatio;
-  const want=Math.min(Math.max(n.w,n.h),shown>2200?3200:shown>1400?2200:1400);
+  const want=Math.min(Math.max(n.w,n.h),AI.isIOS?2200:Infinity,shown>2200?3200:shown>1400?2200:1400);
   if(want!==previewMax){clearTimeout(sharpTimer);sharpTimer=setTimeout(()=>{previewMax=want;schedule()},250)}
 }
 $('zoomIn').onclick=()=>zoomAt(view.z*1.5);
