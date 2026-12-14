@@ -1,6 +1,6 @@
-import * as AI from './ai-engine.js?v=16';
-import {findFaces} from './faces.js?v=16';
-const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=true;
+import * as AI from './ai-engine.js?v=17';
+import {findFaces} from './faces.js?v=17';
+const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=false;
 const definitions=[
   ['blemish','AI 잡티 제거',60],
   ['retouch','AI 피부 보정',70]
@@ -18,7 +18,7 @@ for(const [key,name] of definitions){
 }
 function sync(){for(const [k] of definitions){$(k).value=values[k];$('out-'+k).value=values[k]}}
 function status(s){$('status').textContent=s}
-function enable(){for(const id of ['compare','heal','undo','zoom','zoomIn','zoomOut','showMask','showBlem','auto','detect','reset','save','batch'])$(id).disabled=!current||busy}
+function enable(){for(const id of ['compare','heal','undo','zoom','zoomIn','zoomOut','showMask','auto','detect','reset','save','batch'])$(id).disabled=!current||busy}
 function canvas(w,h){const c=document.createElement('canvas');c.width=w;c.height=h;return c}
 function clamp(x,a=0,b=255){return Math.max(a,Math.min(b,x))}
 
@@ -127,11 +127,10 @@ function schedule(){
 /* ---------- detected-face overlay ---------- */
 function drawOverlay(){
   const faces=current&&current.faces||[];
-  ov.hidden=!(showMask||showBlem)||!faces.length||cv.hidden;if(ov.hidden)return;
+  ov.hidden=!showMask||!faces.length||cv.hidden;if(ov.hidden)return;
   const w=1200,h=Math.round(w*cv.height/cv.width);ov.width=w;ov.height=h;
   const g=ov.getContext('2d');g.clearRect(0,0,w,h);
   const lw=Math.max(1.5,w/500);
-  if(showBlem&&current.ai){const sc=w/current.img.naturalWidth;for(const r of current.ai)AI.drawMask(g,r,sc)}
   if(showMask)faces.forEach((face,n)=>{
     const tmp=canvas(w,h),tg=tmp.getContext('2d');
     tg.fillStyle='rgba(90,230,140,.22)';poly(tg,face,oval,w,h,0,0);
@@ -144,8 +143,6 @@ function drawOverlay(){
     g.fillText(`얼굴 ${n+1}`,top.x*w,top.y*h-lw*4);
   });
 }
-let showBlem=false;
-$('showBlem').onclick=()=>{showBlem=!showBlem;$('showBlem').textContent=showBlem?'잡티 마스크 숨기기':'잡티 마스크 표시';drawOverlay()};
 $('showMask').onclick=()=>{showMask=!showMask;$('showMask').textContent=showMask?'인식 영역 숨기기':'인식 영역 표시';drawOverlay()};
 
 /* ---------- view: zoom & pan ---------- */
