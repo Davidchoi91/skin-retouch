@@ -347,3 +347,10 @@ export async function inpaintRegion(img, keep) {
   for (let ch = 0; ch < 3; ch++) for (let p = 0; p < n; p++) res[ch * n + p] = masked[ch * n + p] + (1 - keep[p]) * out.data[ch * n + p];
   return res;
 }
+
+/** Run the retouch generator on a 512×512 planar [-1,1] image; returns its blend layer (3×512×512, ~0.5 = no change). */
+export async function generatorLayer(img512) {
+  const out = await run('generator', { image: [img512, [1, 3, 512, 512]] });
+  return out.data;
+}
+export function blur512(D, sigma) { return gauss1(D, 3, 512, 512, sigma); }

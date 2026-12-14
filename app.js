@@ -1,5 +1,5 @@
-import * as AI from './ai-engine.js?v=11';
-import {findFaces} from './faces.js?v=11';
+import * as AI from './ai-engine.js?v=12';
+import {findFaces} from './faces.js?v=12';
 const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=true;
 const definitions=[
   ['blemish','AI 잡티 제거',60],
@@ -214,19 +214,81 @@ function drawStroke(){
   strokeLayer.style.width=cv.style.width;strokeLayer.style.height=cv.style.height;strokeLayer.style.transform=cv.style.transform;strokeLayer.hidden=false;
   const g=strokeLayer.getContext('2d');g.clearRect(0,0,w,h);
   const lw=+$('brush').value*2*w/gesture.pts[0].rw;
-  g.strokeStyle='rgba(255,90,120,.45)';g.fillStyle='rgba(255,90,120,.45)';g.lineWidth=lw;g.lineCap=g.lineJoin='round';
+  const col=brushMode==='smooth'?'rgba(120,200,255,.4)':'rgba(255,90,120,.45)';g.strokeStyle=col;g.fillStyle=col;g.lineWidth=lw;g.lineCap=g.lineJoin='round';
   g.beginPath();gesture.pts.forEach((p,i)=>i?g.lineTo(p.x*w,p.y*h):g.moveTo(p.x*w,p.y*h));
   if(gesture.pts.length===1){g.arc(gesture.pts[0].x*w,gesture.pts[0].y*h,lw/2,0,Math.PI*2);g.fill()}else g.stroke();
 }
 let strokeChain=Promise.resolve();
 function queueStroke(entry,pts,r){
   entry.pending=(entry.pending||0)+1;
-  strokeChain=strokeChain.then(()=>aiStroke(entry,pts,r)).catch(e=>status('AI 복원 오류: '+e.message+' · 이 브러시는 적용되지 않았습니다.')).finally(()=>{entry.pending--;if(entry===current){clearStroke();schedule()}});
+  const mode=brushMode,amount=+$('smoothAmt').value/100;
+  strokeChain=strokeChain.then(()=>mode==='smooth'?aiSmooth(entry,pts,r,amount):aiStroke(entry,pts,r)).catch(e=>status('AI 복원 오류: '+e.message+' · 이 브러시는 적용되지 않았습니다.')).finally(()=>{entry.pending--;if(entry===current){clearStroke();schedule()}});
 }
 // draw the original photo plus earlier AI brush results for a natural-pixel region
 function drawSource(entry,g,sx,sy,sw,sh,dw,dh){
   g.clearRect(0,0,dw,dh);g.drawImage(entry.img,sx,sy,sw,sh,0,0,dw,dh);
   for(const p of entry.manual||[])if(p.x<sx+sw&&p.x+p.w>sx&&p.y<sy+sh&&p.y+p.h>sy)g.drawImage(p.canvas,(p.x-sx)*dw/sw,(p.y-sy)*dh/sh,p.w*dw/sw,p.h*dh/sh);
+}
+/* AI smoothing brush: the retouch generator's blend layer, at full strength, only inside the stroke */
+let brushMode='heal';
+function setBrushMode(m){brushMode=m;$('modeHeal').classList.toggle('on',m==='heal');$('modeSmooth').classList.toggle('on',m==='smooth');$('smoothRow').hidden=m!=='smooth'}
+$('modeHeal').onclick=()=>setBrushMode('heal');$('modeSmooth').onclick=()=>setBrushMode('smooth');
+function toPlanar512(g){const d=g.getImageData(0,0,512,512).data,n=512*512,o=new Float32Array(3*n);for(let p=0;p<n;p++){o[p]=d[p*4]/127.5-1;o[n+p]=d[p*4+1]/127.5-1;o[2*n+p]=d[p*4+2]/127.5-1}return o}
+async function aiSmooth(entry,pts,r,amount){
+  await ensureAI();
+  const t=performance.now(),W=entry.img.naturalWidth,H=entry.img.naturalHeight;
+  let x1=Infinity,y1=Infinity,x2=-Infinity,y2=-Infinity;
+  for(const p of pts){x1=Math.min(x1,p.x-r);y1=Math.min(y1,p.y-r);x2=Math.max(x2,p.x+r);y2=Math.max(y2,p.y+r)}
+  x1=Math.max(0,Math.floor(x1));y1=Math.max(0,Math.floor(y1));x2=Math.min(W,Math.ceil(x2));y2=Math.min(H,Math.ceil(y2));
+  if(x2<=x1||y2<=y1)return;
+  const cx=(x1+x2)/2,cy=(y1+y2)/2;
+  // context the model sees: the face crop it was trained on (if the stroke is on a face), else a square around the stroke
+  let ctxBox=null;
+  for(const fr of entry.ai||[]){const b=fr.roi;if(cx>=b.x&&cx<=b.x+b.w&&cy>=b.y&&cy<=b.y+b.h){const side=Math.max(b.w,b.h);ctxBox={x:b.x+b.w/2-side/2,y:b.y+b.h/2-side/2,s:side,faceW:fr.faceW};break}}
+  if(!ctxBox){const side=Math.max(512,(x2-x1)*2.5,(y2-y1)*2.5);ctxBox={x:cx-side/2,y:cy-side/2,s:side,faceW:side/1.5}}
+  status('AI 부드럽게 처리 중…');
+  const c=document.createElement('canvas');c.width=c.height=512;const g=c.getContext('2d',{willReadFrequently:true});
+  drawSource(entry,g,ctxBox.x,ctxBox.y,ctxBox.s,ctxBox.s,512,512);
+  const base=toPlanar512(g),N=512*512;
+  await new Promise(r=>requestAnimationFrame(()=>r()));
+  // up to two generator passes (stronger smoothing at high amount)
+  const passes=amount>0.6?2:1,deg=Math.min(1,amount/0.6);
+  const mgs=[];let cur=base;
+  for(let k=0;k<passes;k++){
+    const mg=await AI.generatorLayer(cur);mgs.push(mg);
+    const nx=new Float32Array(3*N);
+    for(let i=0;i<3*N;i++){const J=(cur[i]+1)/2,d=k===0?deg:Math.max(0,(amount-0.6)/0.4);nx[i]=(J+2*(mg[i]-.5)*d*(J-J*J))*2-1}
+    cur=nx;
+  }
+  // broad (brightness/colour) part of the change is removed so tone stays as shot
+  const D512=new Float32Array(3*N);for(let i=0;i<3*N;i++)D512[i]=(cur[i]-base[i])/2;
+  const low=AI.blur512(D512,Math.max(2,ctxBox.faceW*512/ctxBox.s*0.06));
+  // patch at photo resolution (capped at 2048 px)
+  const sc=Math.min(1,2048/Math.max(x2-x1,y2-y1)),pw=Math.max(1,Math.round((x2-x1)*sc)),ph=Math.max(1,Math.round((y2-y1)*sc));
+  const pc=document.createElement('canvas');pc.width=pw;pc.height=ph;const pg=pc.getContext('2d',{willReadFrequently:true});
+  drawSource(entry,pg,x1,y1,x2-x1,y2-y1,pw,ph);
+  // soft stroke mask
+  const mc=document.createElement('canvas');mc.width=pw;mc.height=ph;const mg2=mc.getContext('2d');
+  mg2.filter=`blur(${Math.max(1,r*sc*0.35)}px)`;mg2.strokeStyle=mg2.fillStyle='#fff';mg2.lineCap=mg2.lineJoin='round';mg2.lineWidth=2*r*sc*0.85;
+  mg2.beginPath();pts.forEach((p,j)=>j?mg2.lineTo((p.x-x1)*sc,(p.y-y1)*sc):mg2.moveTo((p.x-x1)*sc,(p.y-y1)*sc));
+  if(pts.length===1){mg2.arc((pts[0].x-x1)*sc,(pts[0].y-y1)*sc,r*sc*0.85,0,Math.PI*2);mg2.fill()}else mg2.stroke();
+  const md=mg2.getImageData(0,0,pw,ph).data,im=pg.getImageData(0,0,pw,ph),d=im.data;
+  const k512=512/ctxBox.s;
+  const samp=(arr,off,fx,fy)=>{fx=Math.max(0,Math.min(511,fx));fy=Math.max(0,Math.min(511,fy));const x0=Math.floor(fx),y0=Math.floor(fy),x1_=Math.min(511,x0+1),y1_=Math.min(511,y0+1),ax=fx-x0,ay=fy-y0;const a=arr[off+y0*512+x0]+(arr[off+y0*512+x1_]-arr[off+y0*512+x0])*ax,b=arr[off+y1_*512+x0]+(arr[off+y1_*512+x1_]-arr[off+y1_*512+x0])*ax;return a+(b-a)*ay};
+  for(let y=0;y<ph;y++)for(let x=0;x<pw;x++){
+    const i=(y*pw+x)*4;if(!md[i+3]){d[i+3]=0;continue}
+    const nxp=x1+(x+.5)/sc,nyp=y1+(y+.5)/sc,fx=(nxp-ctxBox.x)*k512-.5,fy=(nyp-ctxBox.y)*k512-.5;
+    for(let ch=0;ch<3;ch++){
+      let J=d[i+ch]/255;
+      for(let k=0;k<passes;k++){const dd=k===0?deg:Math.max(0,(amount-0.6)/0.4);J=J+2*(samp(mgs[k],ch*N,fx,fy)-.5)*dd*(J-J*J)}
+      d[i+ch]=(J-samp(low,ch*N,fx,fy))*255;
+    }
+    d[i+3]=md[i+3];
+  }
+  pg.putImageData(im,0,0);
+  (entry.manual||(entry.manual=[])).push({x:x1,y:y1,w:x2-x1,h:y2-y1,canvas:pc,stroke:entry.strokeId||0});
+  entry.strokeId=(entry.strokeId||0)+1;
+  status(`AI 부드럽게 완료 · ${((performance.now()-t)/1000).toFixed(1)}초 · 실행 취소로 되돌릴 수 있습니다`);
 }
 async function aiStroke(entry,pts,r){
   await ensureAI();
