@@ -19,6 +19,7 @@ function note(msg) { const line = `[${new Date().toLocaleTimeString()}] ${msg}`;
 
 const state = { ort: null, ep: null, f16: false, manifest: null, sessions: {}, lowMemory: false, onLog: null, onProgress: null, info: {} };
 export function setHandlers({ onLog, onProgress }) { state.onLog = onLog; state.onProgress = onProgress; }
+export function downloadSize() { if (!state.manifest) return 0; return ['detection', 'inpainting', 'generator'].reduce((a, k) => a + state.manifest.models[fileKey(k)].bytes, 0); }
 export function info() { return { ...state.info, ep: state.ep, fp16: state.f16, lowMemory: state.lowMemory, loaded: Object.keys(state.sessions) }; }
 
 let adapterF16 = false;
@@ -46,10 +47,20 @@ export async function init({ forceEP, lowMemory } = {}) {
   // half-size models when the GPU can run float16 (half the download and memory)
   const f16 = state.ep === 'webgpu' && adapterF16;
   if (f16 !== state.f16) { await releaseAll(); state.f16 = f16; }
+  cleanupCache();
   note(`execution provider: ${state.ep}${state.f16 ? ' · float16 models' : ' · float32 models'}${state.lowMemory ? ' · low-memory mode (one model in memory at a time)' : ''}`);
   return info();
 }
 
+// remove cached model parts this device does not use (e.g. float32 parts left from an earlier attempt)
+async function cleanupCache() {
+  try {
+    const keep = new Set(['detection', 'inpainting', 'generator'].flatMap(k => state.manifest.models[fileKey(k)].parts.map(p => new URL(p, BASE).href)));
+    const cache = await caches.open(MODEL_CACHE); let freed = 0;
+    for (const req of await cache.keys()) if (!keep.has(req.url)) { await cache.delete(req); freed++; }
+    if (freed) note(`removed ${freed} unused cached model file(s)`);
+  } catch (e) {}
+}
 const fileKey = key => (state.f16 && state.manifest.models[key + '_fp16']) ? key + '_fp16' : key;
 async function fetchModel(key) {
   const m = state.manifest.models[fileKey(key)];
@@ -210,23 +221,58 @@ export async function analyzeFace(img, face, opts = {}) {
   const prob768 = new Float32Array(det.data.length);
   for (let i = 0; i < prob768.length; i++) prob768[i] = 1 / (1 + Math.exp(-det.data[i]));
   const prob = nearest(prob768, 768, 768, wL, hL);
+  // second look at ~2× zoom (four overlapping tiles): small spots, freckles and dots become visible to the detector
+  if (opts.zoomDetect !== false) {
+    const tw = Math.round(wL * 0.6), th = Math.round(hL * 0.6), n = wL * hL;
+    for (const [ty, tx] of [[0, 0], [0, wL - tw], [hL - th, 0], [hL - th, wL - tw]]) {
+      const tile = new Float32Array(3 * tw * th);
+      for (let ch = 0; ch < 3; ch++) for (let y = 0; y < th; y++) tile.set(base.subarray(ch * n + (ty + y) * wL + tx, ch * n + (ty + y) * wL + tx + tw), ch * tw * th + y * tw);
+      const o = await run('detection', { image: [resize(tile, 3, tw, th, 768, 768), [1, 3, 768, 768]] });
+      const p = new Float32Array(o.data.length); for (let i = 0; i < p.length; i++) p[i] = 1 / (1 + Math.exp(-o.data[i]));
+      const pt = nearest(p, 768, 768, tw, th);
+      for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) { const q = (ty + y) * wL + tx + x; if (pt[y * tw + x] > prob[q]) prob[q] = pt[y * tw + x]; }
+    }
+  }
   return { roi, wL, hL, base, protect, prob, faceW: roi.faceW, natW, natH, local: null, mg: null };
 }
 
 /** blemish mask (1 = blemish to replace) for a strength 0..1. Upstream default (0.35/0.5 thresholds) at 0.6 */
-export function blemishMask(r, strength) {
+export function blemishMask(r, strength, pigment = 0) {
   const lo = 0.6 - 0.42 * strength, hi = Math.min(0.9, lo + 0.15), n = r.wL * r.hL, m = new Float32Array(n);
-  let count = 0;
-  for (let i = 0; i < n; i++) { const p = r.prob[i]; let v = p >= hi ? 1 : p; v = p >= lo ? v : 0; if (r.protect) v *= r.protect[i] > .5 ? 1 : 0; m[i] = v; if (v > 0) count++; }
-  return { mask: m, count, frac: count / n, lo, hi };
+  // pigment: where the retouch generator itself wants to lighten the skin by more than t (0–255 levels)
+  const t = 4.5 - 3.5 * pigment, pig = pigment > 0 && r.intent ? r.intent : null;
+  let count = 0, pigCount = 0;
+  for (let i = 0; i < n; i++) {
+    const p = r.prob[i]; let v = strength > 0 ? (p >= hi ? 1 : p) : 0; v = p >= lo ? v : 0;
+    if (pig && pig[i] > t) { v = 1; pigCount++; }
+    if (r.protect) v *= r.protect[i] > .5 ? 1 : 0;
+    m[i] = v; if (v > 0) count++;
+  }
+  if (pig) { // grow the pigment area a little so its soft edge is covered too
+    const w = r.wL, h = r.hL, src = m.slice(), R = Math.max(1, Math.round(w / 300));
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; if (src[i] >= 1 || (r.protect && r.protect[i] <= .5)) continue;
+      let best = src[i]; for (let dy = -R; dy <= R && best < 1; dy++) for (let dx = -R; dx <= R; dx++) { const yy = y + dy, xx = x + dx; if (yy >= 0 && yy < h && xx >= 0 && xx < w && src[yy * w + xx] >= 1 && pig[yy * w + xx] > t) { best = 1; break; } }
+      if (best !== src[i]) { if (!(m[i] > 0)) count++; m[i] = best; } }
+  }
+  return { mask: m, count, frac: count / n, lo, hi, pigCount };
+}
+// how much the retouch generator wants to lighten each pixel (luminance, 0–255 levels), at the ROI grid
+async function intentMap(r) {
+  if (r.intent) return r.intent;
+  const g512 = resize(r.base, 3, r.wL, r.hL, 512, 512), N = 512 * 512;
+  const mg = (await run('generator', { image: [g512, [1, 3, 512, 512]] })).data, dl = new Float32Array(N);
+  for (let p = 0; p < N; p++) { let s = 0; for (let ch = 0; ch < 3; ch++) { const J = (g512[ch * N + p] + 1) / 2; s += LW[ch] * 2 * (mg[ch * N + p] - .5) * (J - J * J); } dl[p] = s * 255; }
+  r.intent = resize(dl, 1, 512, 512, r.wL, r.hL);
+  return r.intent;
 }
 
 /** inpaint detected blemishes (model), then predict the retouch blend layer (model) */
-export async function inpaintAndRetouch(r, strength) {
-  const { mask, count, frac, lo } = blemishMask(r, strength);
+export async function inpaintAndRetouch(r, strength, pigment = 0) {
+  if (pigment > 0) await intentMap(r);
+  const { mask, count, frac, lo, pigCount } = blemishMask(r, strength, pigment);
   const n = r.wL * r.hL, P = 512, PAD = 32, Q = P + 2 * PAD;
   let local = r.base;
-  if (count > 0 && strength > 0) {
+  if (count > 0 && (strength > 0 || pigment > 0)) {
     local = new Float32Array(r.base);
     const H = Math.ceil(r.hL / P) * P, W = Math.ceil(r.wL / P) * P;
     let patches = 0;
@@ -251,7 +297,7 @@ export async function inpaintAndRetouch(r, strength) {
         for (let ch = 0; ch < 3; ch++) local[ch * n + p] = r.base[ch * n + p] * (1 - m) + out.data[ch * Q * Q + q] * m;
       }
     }
-    note(`blemish mask: ${count} px (${(frac * 100).toFixed(2)}%), threshold ${lo.toFixed(2)}, ${patches} inpainting patch(es)`);
+    note(`blemish mask: ${count} px (${(frac * 100).toFixed(2)}%), threshold ${lo.toFixed(2)}, pigment ${pigCount || 0} px, ${patches} inpainting patch(es)`);
   } else note('blemish mask: nothing above threshold — inpainting skipped');
   r.local = local; r.mask = mask; r.maskCount = count;
   // generator on the blemish-cleaned face

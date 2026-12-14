@@ -1,11 +1,13 @@
-import * as AI from './ai-engine.js?v=17';
-import {findFaces} from './faces.js?v=17';
+import * as AI from './ai-engine.js?v=18';
+import {findFaces} from './faces.js?v=18';
 const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=false;
 const definitions=[
   ['blemish','AI 잡티 제거',60],
+  ['pigment','AI 색소침착·점 제거',55],
   ['retouch','AI 피부 보정',70]
 ];
 const defaults=()=>Object.fromEntries(definitions.map(([k])=>[k,0]));
+const aiKey=()=>values.blemish+'/'+values.pigment;
 const recommended=()=>Object.fromEntries(definitions.map(([k,,n])=>[k,n]));
 let values=recommended(), entries=[], current=null, modelPromise, generation=0, timer, original=false, manual=false, busy=false, previewMax=1400;
 
@@ -13,8 +15,8 @@ for(const [key,name] of definitions){
   const label=document.createElement('label');label.className='control';
   label.innerHTML=`<span>${name}<output id="out-${key}">${values[key]}</output></span><input id="${key}" type="range" min="0" max="100" value="${values[key]}">`;
   $('controls').append(label);
-  $(key).addEventListener('input',()=>{values[key]=+$(key).value;$('out-'+key).value=values[key];if(key!=='blemish')schedule()});
-  if(key==='blemish')$(key).addEventListener('change',()=>{if(!current||!current.ai||busy)return;busy=true;enable();runAI(current,false).catch(e=>status('AI 모델 오류: '+e.message)).finally(()=>{busy=false;enable();schedule();drawOverlay()})});
+  $(key).addEventListener('input',()=>{values[key]=+$(key).value;$('out-'+key).value=values[key];if(key==='retouch')schedule()});
+  if(key!=='retouch')$(key).addEventListener('change',()=>{if(!current||!current.ai||busy||current.aiStrength===aiKey())return;busy=true;enable();runAI(current,false).catch(e=>status('AI 모델 오류: '+e.message)).finally(()=>{busy=false;enable();schedule();drawOverlay()})});
 }
 function sync(){for(const [k] of definitions){$(k).value=values[k];$('out-'+k).value=values[k]}}
 function status(s){$('status').textContent=s}
@@ -66,10 +68,10 @@ function render(entry,target,max,v,raw=false){
   if(!raw){
     if(entry.ai){
       // the AI composite only changes when sliders or AI results change: reuse it for preview redraws
-      const key=`${w}x${h}|${v.blemish>0}|${v.retouch}|${entry.aiVersion||0}`;
+      const key=`${w}x${h}|${v.blemish>0||v.pigment>0}|${v.retouch}|${entry.aiVersion||0}`;
       if(max!==Infinity&&entry.aiCache&&entry.aiCacheKey===key)g.drawImage(entry.aiCache,0,0);
       else{
-        for(const r of entry.ai)AI.composite(g,r,s,{blemish:v.blemish>0,degree:v.retouch/100});
+        for(const r of entry.ai)AI.composite(g,r,s,{blemish:v.blemish>0||v.pigment>0,degree:v.retouch/100});
         if(max!==Infinity){const c=entry.aiCache||document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(target,0,0);entry.aiCache=c;entry.aiCacheKey=key}
       }
     }
@@ -79,12 +81,12 @@ function render(entry,target,max,v,raw=false){
 }
 /* ---------- AI pipeline ---------- */
 let aiReady=false;
-AI.setHandlers({onLog:l=>{const el=$('ailog');if(el){el.textContent+=l+'\n';el.scrollTop=1e9}keepLog(l)},onProgress:(k,f)=>status(`AI 모델 준비 중 (${({detection:'잡티 검출',inpainting:'잡티 복원',generator:'피부 보정'})[k]}) ${Math.round(f*100)}% · 최초 1회 약 260MB를 받아 기기에 저장합니다`)});
+AI.setHandlers({onLog:l=>{const el=$('ailog');if(el){el.textContent+=l+'\n';el.scrollTop=1e9}keepLog(l)},onProgress:(k,f)=>status(`AI 모델 준비 중 (${({detection:'잡티 검출',inpainting:'잡티 복원',generator:'피부 보정'})[k]}) ${Math.round(f*100)}% · 처음 한 번만 AI 모델 약 ${Math.round(AI.downloadSize()/1048576)}MB를 받아 이 앱의 저장공간에 보관합니다`)});
 async function ensureAI(){
   if(aiReady)return;
   await AI.init();aiReady=true;
   const i=AI.info();
-  $('aiinfo').textContent=`엔진: ONNX Runtime Web ${AI.ORT_VERSION} · ${i.ep==='webgpu'?'WebGPU (GPU 가속)':'WASM (CPU)'} · ${i.fp16?'경량 모델(fp16, 약 135MB)':'표준 모델(fp32, 약 260MB)'}${i.lowMemory?' · 저메모리 모드':''}`;
+  $('aiinfo').textContent=`엔진: ONNX Runtime Web ${AI.ORT_VERSION} · ${i.ep==='webgpu'?'WebGPU (GPU 가속)':'WASM (CPU)'} · ${i.fp16?'경량 모델(fp16)':'표준 모델(fp32)'} 약 ${Math.round(AI.downloadSize()/1048576)}MB${i.lowMemory?' · 저메모리 모드':''}`;
 }
 // crash note: if the phone kills the page (out of memory), the next start says where it stopped
 // last log lines are kept on the device so a crash (page killed by the phone) can be diagnosed after it reopens
@@ -114,8 +116,8 @@ async function runAIinner(entry,analyze){
     entry.ai=[];
     for(let i=0;i<entry.faces.length;i++){status(`AI 잡티 검출 중… 얼굴 ${i+1}/${entry.faces.length}`);entry.ai.push(await AI.analyzeFace(entry.img,{landmarks:entry.faces[i]},{localMax:AI.info().lowMemory?1024:2048}))}
   }
-  for(let i=0;i<entry.ai.length;i++){status(`AI 잡티 복원·피부 보정 중… 얼굴 ${i+1}/${entry.ai.length}`);await AI.inpaintAndRetouch(entry.ai[i],values.blemish/100)}
-  entry.aiStrength=values.blemish;entry.aiVersion=(entry.aiVersion||0)+1;
+  for(let i=0;i<entry.ai.length;i++){status(`AI 잡티 복원·피부 보정 중… 얼굴 ${i+1}/${entry.ai.length}`);await AI.inpaintAndRetouch(entry.ai[i],values.blemish/100,values.pigment/100)}
+  entry.aiStrength=aiKey();entry.aiVersion=(entry.aiVersion||0)+1;
   const px=entry.ai.reduce((a,r)=>a+r.maskCount,0);
   status(`AI 보정 완료 · 얼굴 ${entry.ai.length}명 · 잡티 ${px.toLocaleString()}px 검출 · ${((performance.now()-t)/1000).toFixed(1)}초 (${AI.info().ep==='webgpu'?'GPU':'CPU'})`+(entry.reduced?` · 아이폰 한도로 ${entry.img.width}×${entry.img.height}로 처리·저장`:''));
 }
@@ -392,13 +394,13 @@ async function select(e){
     drawOverlay();
     if(!e.faces.length){status('얼굴을 찾지 못했습니다. 자동 AI 보정은 얼굴이 인식된 사진에만 적용됩니다. AI 브러시는 사용할 수 있습니다.');return}
     status(`${e.faces.length}명 얼굴 인식 · AI 준비 중…`+(e.reduced?` · 아이폰 메모리 한도로 ${e.reduced[0]}×${e.reduced[1]} → ${e.img.width}×${e.img.height}로 줄여 처리`:''));
-    try{if(!e.ai||e.aiStrength!==values.blemish)await runAI(e,!e.ai)}
+    try{if(!e.ai||e.aiStrength!==aiKey())await runAI(e,!e.ai)}
     catch(err){if(token===generation){e.ai=null;status('AI 모델 오류: '+err.message+' · 보정이 적용되지 않았습니다. 아래 AI 진단에서 확인하세요.');$('aidebug').open=true}}
   }catch(err){if(token===generation)status('얼굴 인식 실패: '+err.message+' · 수동 보정은 가능합니다.')}
   finally{if(token===generation){busy=false;enable();schedule()}}
 }
 $('input').onchange=()=>{const files=[...$('input').files];if(!files.length||busy)return;entries=files.map(file=>({file,manual:[],faces:null,img:null,ai:null}));select(entries[0]);$('input').value=''};
-$('auto').onclick=async()=>{const reblem=values.blemish!==recommended().blemish;values=recommended();sync();if(reblem&&current&&current.ai&&!busy){busy=true;enable();try{await runAI(current,false)}catch(e){status('AI 모델 오류: '+e.message)}finally{busy=false;enable()}}schedule()};
+$('auto').onclick=async()=>{const reblem=values.blemish!==recommended().blemish||values.pigment!==recommended().pigment;values=recommended();sync();if(reblem&&current&&current.ai&&!busy){busy=true;enable();try{await runAI(current,false)}catch(e){status('AI 모델 오류: '+e.message)}finally{busy=false;enable()}}schedule()};
 $('reset').onclick=()=>{values=defaults();current.manual=[];sync();schedule()};
 $('detect').onclick=()=>{current.faces=null;current.ai=null;select(current)};
 $('compare').onclick=()=>{original=!original;$('compare').textContent=original?'보정 보기':'원본 보기';schedule()};
@@ -420,7 +422,7 @@ async function exporting(all){
   if(!current||busy)return;busy=true;enable();
   try{
     const list=all?entries:[current];
-    for(let i=0;i<list.length;i++){const e=list[i];status(`원본 크기 저장 중 ${i+1}/${list.length}…`);await new Promise(r=>setTimeout(r,50));if(all&&!e.faces)await detect(e);if(e.faces.length&&(!e.ai||e.aiStrength!==values.blemish))await runAI(e,!e.ai);await exportOne(e,{...values})}
+    for(let i=0;i<list.length;i++){const e=list[i];status(`원본 크기 저장 중 ${i+1}/${list.length}…`);await new Promise(r=>setTimeout(r,50));if(all&&!e.faces)await detect(e);if(e.faces.length&&(!e.ai||e.aiStrength!==aiKey()))await runAI(e,!e.ai);await exportOne(e,{...values})}
     status('JPEG 저장 요청 완료 · 브라우저 다운로드를 확인하세요.');
   }catch(e){status('저장 실패: '+e.message+' · 메모리 부족 또는 모델 오류일 수 있습니다.')}
   finally{busy=false;enable();schedule()}
