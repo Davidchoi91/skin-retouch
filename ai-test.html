@@ -115,8 +115,8 @@ function metrics(){
     const sm=(arr,sw,sh,px,py)=>arr[Math.min(sh-1,Math.floor(py*sh/h))*sw+Math.min(sw-1,Math.floor(px*sw/w))];
     const sig=Math.max(2,r.faceW*s*.03);
     const bgO=blur(O.Lm,w,h,sig);
-    const res={};
     for(const [name,X] of [['legacy',A],['ai',B]]){
+      const res={};
       const bgX=blur(X.Lm,w,h,sig),fO=blur(O.Lm,w,h,1.2),fX=blur(X.Lm,w,h,1.2);
       let cb=0,ca=0,nb=0,to=0,tx=0,nt=0,de=0,dl=0;
       for(let py=0;py<h;py++)for(let px=0;px<w;px++){const p=py*w+px;const skin=r.protect?sm(r.protect,r.wL,r.hL,px,py)>.9:true;if(!skin)continue;

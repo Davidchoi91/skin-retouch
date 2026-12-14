@@ -1,28 +1,25 @@
+import * as AI from './ai-engine.js?v=6';
 const $=id=>document.getElementById(id), cv=$('canvas'), ov=$('overlay'), stage=$('stage');let showMask=true;
 const definitions=[
-  ['spots','자동 잡티 제거',40],
-  ['pigment','색소침착 완화',45],
-  ['smooth','피부 매끄럽게',20],
-  ['texture','피부결 유지',90],
-  ['tone','피부톤 균일화',15],
-  ['eyes','다크서클 완화',0],
-  ['wrinkles','잔주름 완화',0]
+  ['blemish','AI 잡티 제거',60],
+  ['retouch','AI 피부 보정',70]
 ];
-const defaults=()=>Object.fromEntries(definitions.map(([k])=>[k,k==='texture'?100:0]));
-let values=defaults(), entries=[], current=null, modelPromise, generation=0, timer, original=false, manual=false, busy=false, previewMax=1400;
+const defaults=()=>Object.fromEntries(definitions.map(([k])=>[k,0]));
+const recommended=()=>Object.fromEntries(definitions.map(([k,,n])=>[k,n]));
+let values=recommended(), entries=[], current=null, modelPromise, generation=0, timer, original=false, manual=false, busy=false, previewMax=1400;
 
 for(const [key,name] of definitions){
   const label=document.createElement('label');label.className='control';
   label.innerHTML=`<span>${name}<output id="out-${key}">${values[key]}</output></span><input id="${key}" type="range" min="0" max="100" value="${values[key]}">`;
   $('controls').append(label);
-  $(key).addEventListener('input',()=>{values[key]=+$(key).value;$('out-'+key).value=values[key];schedule()});
+  $(key).addEventListener('input',()=>{values[key]=+$(key).value;$('out-'+key).value=values[key];if(key!=='blemish')schedule()});
+  if(key==='blemish')$(key).addEventListener('change',()=>{if(!current||!current.ai||busy)return;busy=true;enable();runAI(current,false).catch(e=>status('AI 모델 오류: '+e.message)).finally(()=>{busy=false;enable();schedule();drawOverlay()})});
 }
 function sync(){for(const [k] of definitions){$(k).value=values[k];$('out-'+k).value=values[k]}}
 function status(s){$('status').textContent=s}
-function enable(){for(const id of ['compare','heal','undo','zoom','zoomIn','zoomOut','showMask','auto','detect','reset','save','batch'])$(id).disabled=!current||busy}
+function enable(){for(const id of ['compare','heal','undo','zoom','zoomIn','zoomOut','showMask','showBlem','auto','detect','reset','save','batch'])$(id).disabled=!current||busy}
 function canvas(w,h){const c=document.createElement('canvas');c.width=w;c.height=h;return c}
 function clamp(x,a=0,b=255){return Math.max(a,Math.min(b,x))}
-const c01=x=>x<0?0:x>1?1:x;
 
 async function model(){
   if(!modelPromise)modelPromise=(async()=>{
@@ -50,95 +47,6 @@ const oval=[10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,3
 const holes=[[33,160,158,133,153,144],[362,385,387,263,373,380],[70,63,105,66,107,55,65,52,53,46],[336,296,334,293,300,276,283,282,295,285],[61,40,37,0,267,270,291,321,314,17,84,91],[98,97,2,326,327,294,278,4,48]];
 function poly(g,face,ids,w,h,x,y){g.beginPath();ids.forEach((id,i)=>{const p=face[id];if(i)g.lineTo(p.x*w-x,p.y*h-y);else g.moveTo(p.x*w-x,p.y*h-y)});g.closePath();g.fill()}
 
-// Blur that ignores pixels outside the skin mask (source alpha = mask).
-// Large radii run on a downscaled copy, so full-size export stays fast.
-function lowpass(src,r){
-  const w=src.width,h=src.height,f=Math.max(1,r/5);
-  const sw=Math.max(1,Math.round(w/f)),sh=Math.max(1,Math.round(h/f));
-  const small=canvas(sw,sh),sg=small.getContext('2d');
-  sg.filter=`blur(${Math.max(.5,r/f)}px)`;sg.drawImage(src,0,0,sw,sh);
-  const out=canvas(w,h),og=out.getContext('2d');og.imageSmoothingQuality='high';og.drawImage(small,0,0,w,h);
-  return og.getImageData(0,0,w,h).data;
-}
-const lum=(a,i)=>.299*a[i]+.587*a[i+1]+.114*a[i+2];
-const sat=(a,i)=>(a[i]-a[i+2])/(lum(a,i)+8);
-// "Clean skin" reference: blur, replace pixels darker than the blur by the blur, blur again.
-// Dark marks drop out of the reference, so they stand out against it even when they are large.
-function envelope(d,hard,w,h,r,passes){
-  let ref=null;const t=canvas(w,h),tg=t.getContext('2d'),id=tg.createImageData(w,h),o=id.data;
-  for(let p=0;p<passes;p++){
-    for(let i=0;i<d.length;i+=4){
-      const src=ref&&lum(ref,i)>lum(d,i)?ref:d;
-      o[i]=src[i];o[i+1]=src[i+1];o[i+2]=src[i+2];o[i+3]=hard[i+3];
-    }
-    tg.putImageData(id,0,0);ref=lowpass(t,r);
-  }
-  return ref;
-}
-
-function faceEdit(g,face,w,h,v){
-  const xs=oval.map(i=>face[i].x*w),ys=oval.map(i=>face[i].y*h);
-  const fw=Math.max(...xs)-Math.min(...xs),fh=Math.max(...ys)-Math.min(...ys);
-  if(fw<10||fh<10)return;
-  const pad=Math.ceil(fw*.07),x=Math.max(0,Math.floor(Math.min(...xs)-pad)),y=Math.max(0,Math.floor(Math.min(...ys)-pad));
-  const cw=Math.min(w-x,Math.ceil(fw+2*pad)),ch=Math.min(h-y,Math.ceil(fh+2*pad));
-  if(cw<2||ch<2)return;
-  const c=canvas(cw,ch),cg=c.getContext('2d');
-  cg.drawImage(g.canvas,x,y,cw,ch,0,0,cw,ch);
-  const img=cg.getImageData(0,0,cw,ch),d=img.data;
-
-  const mask=canvas(cw,ch),mg=mask.getContext('2d');
-  mg.fillStyle='white';poly(mg,face,oval,w,h,x,y);
-  mg.globalCompositeOperation='destination-out';for(const hole of holes)poly(mg,face,hole,w,h,x,y);
-  mg.globalCompositeOperation='source-over';
-  const hard=mg.getImageData(0,0,cw,ch).data;
-  const soft=canvas(cw,ch),sg=soft.getContext('2d');sg.filter=`blur(${Math.max(1,fw*.012)}px)`;sg.drawImage(mask,0,0);
-  const m=sg.getImageData(0,0,cw,ch).data;
-
-  // skin-only copy: colour inside the mask, transparent elsewhere
-  const skin=canvas(cw,ch),kg=skin.getContext('2d');kg.drawImage(c,0,0);kg.globalCompositeOperation='destination-in';kg.drawImage(mask,0,0);
-  const fine=lowpass(skin,Math.max(.6,fw*.0025)),near=lowpass(skin,Math.max(.8,fw*.006)),mid=lowpass(skin,Math.max(2,fw*.025)),wide=lowpass(skin,Math.max(3,fw*.065));
-  const needSpot=v.spots>0,needPig=v.pigment>0;
-  const midEnv=needSpot?envelope(d,hard,cw,ch,Math.max(2,fw*.03),2):null;
-  const baseEnv=needPig?envelope(d,hard,cw,ch,Math.max(4,fw*.09),4):null;
-
-  const eye=canvas(cw,ch),eg=eye.getContext('2d');eg.fillStyle='white';
-  for(const ids of [[33,133],[362,263]]){const a=face[ids[0]],b=face[ids[1]],ex=(a.x+b.x)*w/2-x,ey=(a.y+b.y)*h/2-y+fh*.055;eg.beginPath();eg.ellipse(ex,ey,Math.abs(a.x-b.x)*w*.6,fh*.045,0,0,Math.PI*2);eg.fill()}
-  let em=null;if(v.eyes){const ec=canvas(cw,ch),ecg=ec.getContext('2d');ecg.filter=`blur(${Math.max(1,fw*.018)}px)`;ecg.drawImage(eye,0,0);em=ecg.getImageData(0,0,cw,ch).data}
-
-  const smooth=v.smooth/100,texture=v.texture/100,tone=v.tone/100*.6,kSpot=v.spots/100,kPig=v.pigment/100;
-  for(let i=0;i<d.length;i+=4){
-    const weight=c01((m[i+3]/255-.5)*2);if(weight<.015||!hard[i+3])continue;
-    const nL=lum(near,i),mL=lum(mid,i),aL=lum(d,i);
-    let spot=0,pig=0;
-    if(needSpot){
-      const fL=lum(fine,i),eL=lum(midEnv,i),dark=eL-fL;
-      const redEx=(fine[i]-fine[i+1])-(midEnv[i]-midEnv[i+1]);
-      const satEx=sat(fine,i)-sat(midEnv,i);
-      const red=c01((redEx-3)/14)*c01((dark+4)/16);
-      const brown=c01((dark-3)/14)*c01((satEx+.02)/.12);
-      const neutral=c01((dark-14)/24)*.45;
-      spot=Math.min(1,Math.max(red,brown,neutral)*kSpot*1.7);
-    }
-    if(needPig){
-      const bL=lum(baseEnv,i),dark=bL-mL;
-      const satEx=sat(mid,i)-sat(baseEnv,i);
-      pig=Math.min(1,c01((dark-1.5)/10)*(.1+.9*c01((satEx+.01)/.07))*kPig*1.8);
-    }
-    const wrinkle=v.wrinkles/100*.32*c01((mL-aL-3)/18);
-    const edge=Math.exp(-(((aL-mL)/30)**2)),sm=smooth*edge*.9,keep=sm*texture*.55;
-    const eyeLift=em?em[i+3]/255*v.eyes/100*18:0;
-    for(let k=0;k<3;k++){
-      const a=d[i+k],high=a-near[i+k];
-      let delta=(mid[i+k]-a)*sm+(a-fine[i+k])*keep+(wide[i+k]-mid[i+k])*tone+(near[i+k]-a)*wrinkle+eyeLift;
-      if(spot)delta+=(midEnv[i+k]-a)*spot+(a-fine[i+k])*spot*.6;
-      if(pig)delta+=(baseEnv[i+k]-mid[i+k])*pig*.9;
-      d[i+k]=clamp(a+delta*weight);
-    }
-  }
-  g.putImageData(img,x,y);
-}
-
 function heal(g,p,w,h){
   const x=Math.round(p.x*w),y=Math.round(p.y*h),r=Math.max(2,Math.round(p.r*Math.max(w,h))),sx=Math.max(0,x-r*2),sy=Math.max(0,y-r*2),sw=Math.min(w-sx,r*4+1),sh=Math.min(h-sy,r*4+1);
   if(sw<2||sh<2)return;
@@ -153,9 +61,32 @@ function render(entry,target,max,v,raw=false){
   target.width=w;target.height=h;
   const g=target.getContext('2d',{willReadFrequently:true});g.drawImage(im,0,0,w,h);
   if(!raw){
-    if(Object.entries(v).some(([k,n])=>k!=='texture'&&n>0))for(const face of entry.faces||[])faceEdit(g,face,w,h,v);
+    if(entry.ai)for(const r of entry.ai)AI.composite(g,r,s,{blemish:v.blemish>0,degree:v.retouch/100});
     for(const p of entry.points)heal(g,p,w,h);
   }
+  return s;
+}
+/* ---------- AI pipeline ---------- */
+let aiReady=false;
+AI.setHandlers({onLog:l=>{const el=$('ailog');if(el){el.textContent+=l+'\n';el.scrollTop=1e9}},onProgress:(k,f)=>status(`AI 모델 준비 중 (${({detection:'잡티 검출',inpainting:'잡티 복원',generator:'피부 보정'})[k]}) ${Math.round(f*100)}% · 최초 1회 약 260MB를 받아 기기에 저장합니다`)});
+async function ensureAI(){
+  if(aiReady)return;
+  await AI.init();aiReady=true;
+  $('aiinfo').textContent=`엔진: ONNX Runtime Web ${AI.ORT_VERSION} · ${AI.info().ep==='webgpu'?'WebGPU (GPU 가속)':'WASM (CPU)'}${AI.info().lowMemory?' · 저메모리 모드':''}`;
+}
+// analyze = run the detection model; strength changes only re-run inpainting + generator
+async function runAI(entry,analyze){
+  if(!entry.faces||!entry.faces.length){entry.ai=null;return}
+  await ensureAI();
+  const t=performance.now();
+  if(analyze||!entry.ai){
+    entry.ai=[];
+    for(let i=0;i<entry.faces.length;i++){status(`AI 잡티 검출 중… 얼굴 ${i+1}/${entry.faces.length}`);entry.ai.push(await AI.analyzeFace(entry.img,{landmarks:entry.faces[i]},{localMax:AI.info().lowMemory?1024:2048}))}
+  }
+  for(let i=0;i<entry.ai.length;i++){status(`AI 잡티 복원·피부 보정 중… 얼굴 ${i+1}/${entry.ai.length}`);await AI.inpaintAndRetouch(entry.ai[i],values.blemish/100)}
+  entry.aiStrength=values.blemish;
+  const px=entry.ai.reduce((a,r)=>a+r.maskCount,0);
+  status(`AI 보정 완료 · 얼굴 ${entry.ai.length}명 · 잡티 ${px.toLocaleString()}px 검출 · ${((performance.now()-t)/1000).toFixed(1)}초 (${AI.info().ep==='webgpu'?'GPU':'CPU'})`);
 }
 function schedule(){
   clearTimeout(timer);
@@ -165,11 +96,12 @@ function schedule(){
 /* ---------- detected-face overlay ---------- */
 function drawOverlay(){
   const faces=current&&current.faces||[];
-  ov.hidden=!showMask||!faces.length||cv.hidden;if(ov.hidden)return;
+  ov.hidden=!(showMask||showBlem)||!faces.length||cv.hidden;if(ov.hidden)return;
   const w=1200,h=Math.round(w*cv.height/cv.width);ov.width=w;ov.height=h;
   const g=ov.getContext('2d');g.clearRect(0,0,w,h);
   const lw=Math.max(1.5,w/500);
-  faces.forEach((face,n)=>{
+  if(showBlem&&current.ai){const sc=w/current.img.naturalWidth;for(const r of current.ai)AI.drawMask(g,r,sc)}
+  if(showMask)faces.forEach((face,n)=>{
     const tmp=canvas(w,h),tg=tmp.getContext('2d');
     tg.fillStyle='rgba(90,230,140,.22)';poly(tg,face,oval,w,h,0,0);
     tg.globalCompositeOperation='destination-out';for(const hole of holes)poly(tg,face,hole,w,h,0,0);
@@ -181,6 +113,8 @@ function drawOverlay(){
     g.fillText(`얼굴 ${n+1}`,top.x*w,top.y*h-lw*4);
   });
 }
+let showBlem=false;
+$('showBlem').onclick=()=>{showBlem=!showBlem;$('showBlem').textContent=showBlem?'잡티 마스크 숨기기':'잡티 마스크 표시';drawOverlay()};
 $('showMask').onclick=()=>{showMask=!showMask;$('showMask').textContent=showMask?'인식 영역 숨기기':'인식 영역 표시';drawOverlay()};
 
 /* ---------- view: zoom & pan ---------- */
@@ -289,14 +223,18 @@ async function select(e){
     render(e,cv,previewMax,values);fit(true);
     status('얼굴 인식 모델 준비 중… 최초 실행은 인터넷 연결이 필요합니다.');
     if(!e.faces)await detect(e);if(token!==generation)return;
-    status(e.faces.length?`${e.faces.length}명 얼굴 인식 · 초록색 영역만 보정됩니다 · ${e.img.naturalWidth} × ${e.img.naturalHeight} px`:'얼굴을 찾지 못했습니다. 자동 보정은 적용되지 않으며 수동 잡티 제거만 가능합니다.');drawOverlay();
-  }catch(err){if(token===generation)status('자동 인식 실패: '+err.message+' · 수동 보정은 가능합니다.')}
+    drawOverlay();
+    if(!e.faces.length){status('얼굴을 찾지 못했습니다. AI 보정은 얼굴이 인식된 사진에만 적용됩니다. 수동 잡티 제거는 가능합니다.');return}
+    status(`${e.faces.length}명 얼굴 인식 · AI 준비 중…`);
+    try{if(!e.ai||e.aiStrength!==values.blemish)await runAI(e,!e.ai)}
+    catch(err){if(token===generation){e.ai=null;status('AI 모델 오류: '+err.message+' · 보정이 적용되지 않았습니다. 아래 AI 진단에서 확인하세요.');$('aidebug').open=true}}
+  }catch(err){if(token===generation)status('얼굴 인식 실패: '+err.message+' · 수동 보정은 가능합니다.')}
   finally{if(token===generation){busy=false;enable();schedule()}}
 }
-$('input').onchange=()=>{const files=[...$('input').files];if(!files.length||busy)return;entries=files.map(file=>({file,points:[],faces:null,img:null}));select(entries[0]);$('input').value=''};
-$('auto').onclick=()=>{values=Object.fromEntries(definitions.map(([k,,n])=>[k,n]));sync();schedule()};
+$('input').onchange=()=>{const files=[...$('input').files];if(!files.length||busy)return;entries=files.map(file=>({file,points:[],faces:null,img:null,ai:null}));select(entries[0]);$('input').value=''};
+$('auto').onclick=async()=>{const reblem=values.blemish!==recommended().blemish;values=recommended();sync();if(reblem&&current&&current.ai&&!busy){busy=true;enable();try{await runAI(current,false)}catch(e){status('AI 모델 오류: '+e.message)}finally{busy=false;enable()}}schedule()};
 $('reset').onclick=()=>{values=defaults();current.points=[];sync();schedule()};
-$('detect').onclick=()=>{current.faces=null;select(current)};
+$('detect').onclick=()=>{current.faces=null;current.ai=null;select(current)};
 $('compare').onclick=()=>{original=!original;$('compare').textContent=original?'보정 보기':'원본 보기';schedule()};
 $('heal').onclick=()=>{
   manual=!manual;stage.classList.toggle('manual',manual);
@@ -316,7 +254,7 @@ async function exporting(all){
   if(!current||busy)return;busy=true;enable();
   try{
     const list=all?entries:[current];
-    for(let i=0;i<list.length;i++){const e=list[i];status(`원본 크기 저장 중 ${i+1}/${list.length}…`);await new Promise(r=>setTimeout(r,50));if(all&&!e.faces)await detect(e);await exportOne(e,{...values})}
+    for(let i=0;i<list.length;i++){const e=list[i];status(`원본 크기 저장 중 ${i+1}/${list.length}…`);await new Promise(r=>setTimeout(r,50));if(all&&!e.faces)await detect(e);if(e.faces.length&&(!e.ai||e.aiStrength!==values.blemish))await runAI(e,!e.ai);await exportOne(e,{...values})}
     status('JPEG 저장 요청 완료 · 브라우저 다운로드를 확인하세요.');
   }catch(e){status('저장 실패: '+e.message+' · 메모리 부족 또는 모델 오류일 수 있습니다.')}
   finally{busy=false;enable();schedule()}
@@ -327,4 +265,6 @@ let prompt;
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();prompt=e;$('install').hidden=false});
 $('install').onclick=async()=>{if(prompt){await prompt.prompt();prompt=null;$('install').hidden=true}};
 if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(console.warn);
-window.__skin={faceEdit,render};
+window.__skin={render,AI};
+
+$('selftest').onclick=async()=>{const b=$('selftest');b.disabled=true;try{await ensureAI();$('ailog').textContent+='자가진단 시작…\n';const r=await AI.selfTest();$('ailog').textContent+='자가진단 결과 '+JSON.stringify(r)+'\n';$('aiinfo').textContent+=' · 자가진단 '+(Object.values(r).every(x=>x.ok)?'통과':'실패')}catch(e){$('ailog').textContent+='오류 '+e.message+'\n'}finally{b.disabled=false}};
